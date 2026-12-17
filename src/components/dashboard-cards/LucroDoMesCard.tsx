@@ -1,4 +1,4 @@
-import { fmt, fmtPct } from "../../lib/format";
+import { fmt } from "../../lib/format";
 import { MONTH_NAMES } from "../../strings";
 import { DashboardCardProps } from "./catalog";
 
@@ -12,14 +12,7 @@ export function LucroDoMesCard({ data }: DashboardCardProps) {
         {data.monthHistory.map((h) => (
           <div key={h.month} className="flex items-center justify-between py-1">
             <span className="w-10 font-mono text-xs text-theme-4">{MONTH_NAMES[h.month - 1]}</span>
-            <span className="flex-1 font-mono text-xs font-semibold text-theme-1">{fmt(h.lucro)}</span>
-            <span
-              className={`font-mono text-xs font-bold ${
-                h.pctChange == null ? "text-theme-4" : h.pctChange >= 0 ? "text-violet-300" : "text-rose-400"
-              }`}
-            >
-              {h.pctChange == null ? "—" : fmtPct(h.pctChange)}
-            </span>
+            <span className="flex-1 text-right font-mono text-xs font-semibold text-theme-1">{fmt(h.lucro)}</span>
           </div>
         ))}
       </div>

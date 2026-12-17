@@ -2,6 +2,22 @@
 
 ---
 
+# CashVault — v0.4.0
+
+## Features
+- **Feature:** card "Lucro do mês" não mostra mais a variação percentual de cada mês anterior — só o mês e o lucro. A % de lucro não fazia sentido quando o mês anterior tinha lucro perto de zero ou negativo. A % do "Saldo em caixa" continua.
+- **Feature:** card "Variação mensal" virou "Resultado mensal": cada mês mostra o lucro em R$ (abreviado, ex.: "R$ 1,9k"; o valor cheio aparece ao passar o mouse) com um ponto verde (lucro positivo), vermelho (negativo) ou neutro (zero). Meses depois do selecionado continuam como "···". Quem já tinha o card no Dashboard continua com ele, só com o novo conteúdo.
+- **Feature:** novo card "Média mensal" com o gasto médio, o lucro médio por mês e por quantos meses o saldo em caixa cobre o gasto médio. A média usa os últimos 12 meses fechados (sem o mês atual nem meses futuros, que podem ter parcelas já lançadas), só os que têm lançamentos. Já vem no Dashboard de perfis novos; nos perfis existentes, adicione pela gaveta "Adicionar card".
+- **Feature:** cards "Meta principal" e "Compra principal" ganharam a linha "Previsão", com o mês e o ano em que a meta/compra deve ser atingida mantendo o lucro médio dos últimos 12 meses fechados (ou "sem previsão" se o lucro médio não for positivo).
+- **Feature:** "Nova saída" ganhou o modo "Fatura", para lançar a fatura do cartão de crédito de uma vez: nome, data do pagamento, valor total e os itens da fatura (descrição, valor, tags, parcela no formato "2/10" e marcação "Fixo"). Cada item vira uma saída normal na data do pagamento, então gráficos por tag, totais do mês e o CSV continuam funcionando. A fatura só pode ser registrada quando a soma dos itens bate exatamente com o total (a tela mostra quanto falta ou quanto passou, com o botão "Lançar diferença em Outros"). O modo "Saída simples" continua igual.
+- **Feature:** fatura pode ser salva como rascunho ("Salvar rascunho") e continuada depois — o rascunho é carregado ao abrir o modo "Fatura" de novo, some ao registrar a fatura e pode ser descartado.
+- **Feature:** ao abrir uma fatura nova, os itens já vêm sugeridos a partir da fatura anterior: parcelas em andamento voltam na parcela seguinte (ex.: "2/10" vira "3/10") e gastos marcados como "Fixo" voltam sempre (sem a parcela, se ela já tinha terminado). Parcelas que terminaram e gastos avulsos não voltam. O nome da fatura também vem da anterior; o total começa vazio.
+- **Feature:** em Movimentações e no card "Movimento do mês", os itens de fatura mostram o nome da fatura e abrem a fatura completa (itens, subtotal de gastos fixos e variáveis, total), onde dá para editar ou excluir a fatura inteira. Itens de fatura não são editados nem excluídos sozinhos, para não quebrar a soma.
+- **Feature:** rendimento do caixa. Em Configurações → "Rendimento do caixa" dá para ativar a regra de rendimento do perfil: % do CDI, carência em dias corridos (contada por depósito; 0 = sem carência), se o rendimento da carência é creditado de forma retroativa quando ela termina, e a tag que marca a entrada de rendimento. O cálculo usa a taxa CDI diária da API pública do Banco Central (guardada no app, funciona offline com a última taxa conhecida), considera que as saídas usam primeiro o dinheiro mais antigo e que o dinheiro que sai antes de completar a carência não rende.
+- **Feature:** card "Saldo em caixa" mostra o rendimento estimado do mês até hoje (e quanto ainda está em carência, que pode se perder se o dinheiro sair antes). No último dia do mês, "Confirmar" lança o valor como entrada com a tag do rendimento e "Ajustar" permite informar o valor real antes de lançar; depois de lançado aparece "✓ lançado" com a opção "Editar". O mesmo mês nunca é lançado duas vezes. Se o mês anterior ficou sem lançar (o app não foi aberto no último dia), ele aparece para confirmar, ajustar ou dispensar ("Dispensar" esconde o aviso daquele mês de vez, sem lançar nada). Sem nenhuma taxa CDI disponível (ex.: primeiro uso sem internet), "Ajustar" continua disponível para lançar o valor à mão.
+
+---
+
 # CashVault — v0.3.2
 
 ## Fixes

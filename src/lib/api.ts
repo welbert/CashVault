@@ -40,7 +40,72 @@ export type Transaction = {
   installmentGroupId: number | null;
   installmentIndex: number | null;
   installmentCount: number | null;
+  /** Fatura à qual o lançamento pertence — item de fatura não se edita/remove sozinho, só pela fatura. */
+  invoiceId: number | null;
+  invoiceName: string | null;
+  /** Rótulo "k/n" do item de fatura (só exibição; não é o parcelamento de installment*). */
+  invoiceInstallmentIndex: number | null;
+  invoiceInstallmentCount: number | null;
+  isFixed: boolean;
   tags: TagRef[];
+};
+
+export type Card = {
+  id: number;
+  userId: number;
+  name: string;
+};
+
+export type InvoiceItemInput = {
+  name: string;
+  amount: number;
+  tagIds: number[];
+  installmentIndex: number | null;
+  installmentCount: number | null;
+  isFixed: boolean;
+};
+
+export type InvoiceItem = {
+  transactionId: number;
+  name: string;
+  amount: number;
+  tags: TagRef[];
+  installmentIndex: number | null;
+  installmentCount: number | null;
+  isFixed: boolean;
+};
+
+export type Invoice = {
+  id: number;
+  userId: number;
+  cardId: number;
+  name: string;
+  date: string;
+  total: number;
+  items: InvoiceItem[];
+};
+
+export type SuggestedInvoiceItem = Omit<InvoiceItem, "transactionId">;
+
+export type InvoiceSuggestion = {
+  sourceInvoiceId: number;
+  sourceName: string;
+  sourceDate: string;
+  items: SuggestedInvoiceItem[];
+};
+
+export type InvoiceDraft = {
+  cardId: number;
+  /** JSON de InvoiceDraftPayload (src/lib/invoice.ts). */
+  payload: string;
+  updatedAt: string;
+};
+
+export type InvoiceInput = {
+  name: string;
+  date: string;
+  total: number;
+  items: InvoiceItemInput[];
 };
 
 export type BillFrequency = "monthly" | "yearly";
@@ -77,7 +142,16 @@ export type MonthSummary = {
   inTotal: number;
   outTotal: number;
   lucro: number;
-  pctChange: number | null;
+};
+
+/** Médias dos últimos 12 meses fechados (mês corrente real e futuros excluídos; só meses com transação). */
+export type MonthlyAverage = {
+  /** 0 = nenhum mês com dados na janela. */
+  monthsCount: number;
+  avgOut: number;
+  avgLucro: number;
+  /** Saldo total atual do perfil (mesma base da meta/compra), independente do mês selecionado. */
+  currentSaldo: number;
 };
 
 export type SaldoPoint = {
@@ -102,6 +176,7 @@ export type DashboardData = {
   monthsWithData: number[];
   inByTag: TagAmount[];
   outByTag: TagAmount[];
+  monthlyAverage: MonthlyAverage;
 };
 
 /** Largura (1º número, em colunas de GRID_COLS = 6) x altura (2º número, em linhas de ROW_HEIGHT) — ver SIZE_DIMENSIONS em dashboard-cards/catalog.ts. */
@@ -124,6 +199,56 @@ export type DashboardLayoutItem = {
 export type ImportResult = {
   imported: number;
   errors: string[];
+};
+
+/** Regra de rendimento do caixa do perfil (genérica — os valores são configuração do usuário). */
+export type YieldSettings = {
+  enabled: boolean;
+  /** % do CDI (100 = 100% do CDI). */
+  cdiPct: number;
+  /** Carência por depósito, em dias corridos (0 = sem carência). */
+  graceDays: number;
+  /** Pendente da carência creditado no vencimento (true) ou descartado (false). */
+  retroactive: boolean;
+  /** Tag da entrada de rendimento — sem tag a regra fica inativa. */
+  tagId: number | null;
+};
+
+export type YieldLaunch = {
+  transactionId: number;
+  name: string;
+  date: string;
+  amount: number;
+};
+
+export type YieldMonthStatus = {
+  year: number;
+  month: number;
+  /** Último dia do mês (YYYY-MM-DD) — data da entrada ao confirmar. */
+  lastDay: string;
+  /** Rendimento reconhecido no mês até `asOf` — o valor que é confirmado. */
+  recognized: number;
+  /** Ainda em carência em `asOf` (pode se perder). Só no mês corrente. */
+  pending: number;
+  estimated: boolean;
+  asOf: string;
+  /** Mês corrente: só no último dia do mês. Mês anterior: sempre. */
+  canConfirm: boolean;
+  launched: YieldLaunch | null;
+};
+
+export type YieldStatus = {
+  active: boolean;
+  tagId: number | null;
+  ratesAvailable: boolean;
+  fetchFailed: boolean;
+  /** Mês corrente REAL (não o selecionado no Dashboard). */
+  current: YieldMonthStatus | null;
+  /**
+   * Mês anterior, só se ainda não lançado nem dispensado e com rendimento > 0 — ou,
+   * sem nenhuma taxa CDI (recognized = 0), se havia saldo: aí só dá pra lançar à mão.
+   */
+  previous: YieldMonthStatus | null;
 };
 
 export type TransactionListParams = {
@@ -168,6 +293,20 @@ export const api = {
     yearsWithData: (userId: number) => call<number[]>("get_years_with_data", { userId }),
     monthsWithData: (userId: number, year: number) => call<number[]>("get_months_with_data", { userId, year }),
   },
+  cards: {
+    /** Cartão padrão do perfil (criado se faltar). Sem UI de cartões ainda — a fatura usa sempre este. */
+    getDefault: (userId: number) => call<Card>("get_default_card", { userId }),
+  },
+  invoices: {
+    create: (cardId: number, input: InvoiceInput) => call<number>("create_invoice", { cardId, ...input }),
+    update: (id: number, input: InvoiceInput) => call<void>("update_invoice", { id, ...input }),
+    delete: (id: number) => call<void>("delete_invoice", { id }),
+    get: (id: number) => call<Invoice>("get_invoice", { id }),
+    suggest: (cardId: number) => call<InvoiceSuggestion | null>("suggest_invoice_items", { cardId }),
+    getDraft: (cardId: number) => call<InvoiceDraft | null>("get_invoice_draft", { cardId }),
+    saveDraft: (cardId: number, payload: string) => call<void>("save_invoice_draft", { cardId, payload }),
+    deleteDraft: (cardId: number) => call<void>("delete_invoice_draft", { cardId }),
+  },
   targets: {
     list: (userId: number, kind?: TargetKind) => call<Target[]>("list_targets", { userId, kind }),
     create: (params: { userId: number; kind: TargetKind; name: string; targetValue: number }) =>
@@ -195,6 +334,17 @@ export const api = {
   reports: {
     getDashboard: (userId: number, year: number, month: number) =>
       call<DashboardData>("get_dashboard", { userId, year, month }),
+  },
+  yields: {
+    getSettings: (userId: number) => call<YieldSettings>("get_yield_settings", { userId }),
+    saveSettings: (userId: number, settings: YieldSettings) => call<void>("save_yield_settings", { userId, ...settings }),
+    /** Pode buscar a taxa CDI na internet (no backend, sem travar a UI); falha de rede não vira erro. */
+    getStatus: (userId: number) => call<YieldStatus>("get_yield_status", { userId }),
+    /** Lança o rendimento do mês (entrada com a tag da regra, no último dia); rejeita se o mês já foi lançado. */
+    confirm: (userId: number, year: number, month: number, amount: number) =>
+      call<number>("confirm_yield", { userId, year, month, amount }),
+    /** "Dispensar" o mês anterior não lançado: o banner não volta. */
+    dismissMonth: (userId: number, year: number, month: number) => call<void>("dismiss_yield_month", { userId, year, month }),
   },
   dashboardLayout: {
     get: (userId: number) => call<DashboardLayoutItem[]>("get_dashboard_layout", { userId }),

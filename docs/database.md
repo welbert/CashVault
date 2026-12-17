@@ -30,7 +30,7 @@ Two functions, called in this order in `open_connection`:
 | `base_balance`  | REAL NOT NULL DEFAULT 0 | starting balance before the first entry |
 | `created_at`    | TEXT | |
 
-Deleting a user does `ON DELETE CASCADE` on `transactions`, `targets`, `tags`, `bills`.
+Deleting a user does `ON DELETE CASCADE` on `transactions`, `targets`, `tags`, `bills`, `cards` (→ `invoice_drafts`), `invoices`, `yield_settings`, `yield_dismissals`.
 
 ### `transactions` — entries (income/expenses)
 | Column | Type | Notes |
@@ -45,6 +45,9 @@ Deleting a user does `ON DELETE CASCADE` on `transactions`, `targets`, `tags`, `
 | `installment_index` / `installment_count` | INTEGER NULL | 1-based / group total |
 | `bill_id` | INTEGER NULL → `bills(id)` **SET NULL** | which bill this payment came from |
 | `bill_year` / `bill_month` | INTEGER NULL | period this payment settles (month is only used for monthly bills) |
+| `invoice_id` | INTEGER NULL → `invoices(id)` **CASCADE** | set when the row is an item of a credit-card invoice (see `invoices`) |
+| `invoice_installment_index` / `invoice_installment_count` | INTEGER NULL | "k/n" **label** of an invoice item (e.g. "2/10"), both NULL or both set with 1 ≤ k ≤ n (validated in `commands/invoices.rs`, no SQL CHECK). Pure display/auto-fill info — **unrelated** to `installment_group_*`, which generates N future rows; never mix the two |
+| `is_fixed` | INTEGER NOT NULL DEFAULT 0 | "Fixo" marker of an invoice item (fixed vs variable spending); 0 for everything else |
 | `created_at` / `updated_at` | TEXT | |
 
 CHECK: the three installment fields are either all NULL or all filled in together.
@@ -53,7 +56,9 @@ Installment purchases generate **N real rows**, one per month (not a single reco
 
 `bill_id` uses `ON DELETE SET NULL` on purpose: **deleting a bill never deletes the transactions already recorded**, they just lose the reference to the originating bill.
 
-Indexes: `(user_id, date)`, `(installment_group_id)`, `(bill_id, bill_year, bill_month)`.
+Indexes: `(user_id, date)`, `(installment_group_id)`, `(bill_id, bill_year, bill_month)`, `(invoice_id)` (the last one only in `migrate_db`, per the rule above).
+
+Invoice items can't be edited/deleted on their own: `update_transaction`/`delete_transaction` reject rows with `invoice_id` (the invoice sum would break) — only `update_invoice`/`delete_invoice` touch them.
 
 ### `targets` — goals and future purchases
 | Column | Type | Notes |
@@ -111,6 +116,44 @@ The width numbering used to be in 2-column steps (`"1x1"` .. `"3x3"`, i.e. `1/2/
 Seeded on profile creation (`db::seed_default_dashboard_layout`, next to `seed_default_tags` in `create_user`) from `DEFAULT_DASHBOARD_LAYOUT`. Profiles that predate this feature get the same seed lazily, the first time `get_dashboard_layout` is called and finds zero rows for that user — so no dashboard ever renders empty. A card added to the catalog later does **not** retroactively appear for existing profiles — it only shows up in the "Adicionar card" drawer until the user adds it manually (new profiles created afterward do get it, via the updated `DEFAULT_DASHBOARD_LAYOUT`).
 
 Layout changes (drag, resize, add/remove/show/hide) autosave with a short debounce (`save_dashboard_layout` replaces the whole per-profile row set in one transaction) — there is no explicit "save"/"discard" step in the edit mode ("✎ Personalizar" / "✓ Concluir" just toggles whether the grid accepts drag/resize).
+
+### `cards` + `invoices` + `invoice_drafts` — credit-card invoices ("Fatura")
+```
+cards(id, user_id → users CASCADE, name, created_at)
+invoices(id, user_id → users CASCADE, card_id → cards, name, date, total REAL, created_at, updated_at)
+invoice_drafts(card_id PK → cards CASCADE, payload TEXT, updated_at)
+```
+An invoice is a header (name, **payment date**, total) plus N items, and **each item is a real `out` row in `transactions`** with `invoice_id` set and `date` = the invoice payment date — so tag charts, month totals, balance and CSV export work unchanged. `create_invoice`/`update_invoice` validate in integer cents that the items sum exactly to `total` (no empty/zero item, valid "k/n" label) and write header + items in a single SQL transaction; `update_invoice` replaces all items (delete + re-insert); `delete_invoice` removes the items too (`invoice_id` is `ON DELETE CASCADE`, and the command also deletes them explicitly).
+
+**Cards:** the schema supports N cards per profile but there is no card UI yet. Every profile has a default card ("Cartão principal") — the profile's lowest-id card (`db::ensure_default_card`): seeded in `create_user` next to the default tags, created in `migrate_db` for every pre-existing user without one (idempotent `INSERT ... WHERE NOT EXISTS`), and lazily by `get_default_card` as a safety net. All invoice commands take a `card_id`, so a card selector can be added later without backend changes. `invoices.card_id` has no ON DELETE action (a future "delete card" must decide what to do with its invoices).
+
+**Drafts:** at most one per card (`card_id` is the PK). `payload` is JSON opaque to the backend (format `InvoiceDraftPayload` in `src/lib/invoice.ts`); `create_invoice` deletes the card's draft in the same transaction.
+
+**Auto-fill:** `suggest_invoice_items(card_id)` takes the card's last invoice (`ORDER BY date DESC, id DESC`) and returns the items that carry over (`next_invoice_items`, unit-tested): "k/n" with k < n → (k+1)/n; `is_fixed` → comes back (without label if its k/n had already finished); anything else (no label and not fixed, or finished and not fixed) doesn't.
+
+### `yield_settings` + `cdi_rates` — cash yield ("Rendimento")
+```
+yield_settings(user_id PK → users CASCADE, enabled INTEGER DEFAULT 0, cdi_pct REAL DEFAULT 100,
+               grace_days INTEGER DEFAULT 30, retroactive INTEGER DEFAULT 1,
+               tag_id → tags SET NULL, updated_at)
+cdi_rates(date TEXT PK 'YYYY-MM-DD', rate REAL)          -- global, not per profile
+```
+`yield_settings` is a **generic yield rule** per profile (no institution is named anywhere — the values are user configuration): % of CDI, grace period in calendar days counted **per deposit** (0 = none), whether the grace-period yield is credited retroactively when a deposit matures, and the tag that marks a confirmed yield entry. No row = defaults (disabled). The feature is inactive when `enabled = 0` or `tag_id IS NULL` — deleting the tag sets it to NULL (`ON DELETE SET NULL`), which turns the feature off without losing the rest of the config.
+
+`cdi_rates` caches the Banco Central SGS series 12 (CDI, % per business day) — only business days appear. Filled lazily by `get_yield_status` (only the dates it needs and doesn't have yet; see `docs/commands.md`).
+
+**"Lançado" is derived, like bills' "paid"**: a month counts as launched if an `in` transaction tagged with `yield_settings.tag_id` exists in it. Confirming creates that transaction through `confirm_yield` (date = last day of the month; rejects a month that is already launched, atomically under the lock); editing uses `update_transaction`; undoing is deleting it. The confirmed yield then becomes a normal deposit in the next simulations.
+
+### `yield_dismissals` — dismissed previous-month yield
+
+```
+yield_dismissals(user_id → users CASCADE, year INTEGER, month INTEGER,
+                 PRIMARY KEY (user_id, year, month))
+```
+
+One row per month the user chose not to launch ("Dispensar" on the previous-month banner of "Saldo em caixa", `dismiss_yield_month`). It only hides the banner: `get_yield_status` doesn't return a dismissed month as `previous`. It doesn't affect the "launched" derivation — a tagged entry created later in Movimentações still counts as launched.
+
+All three tables are new (no new column on an existing table), so `migrate_db` only repeats the `CREATE TABLE IF NOT EXISTS` (`migrate_yield`).
 
 ### `config` — generic key/value
 ```

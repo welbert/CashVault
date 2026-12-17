@@ -2,7 +2,7 @@ use chrono::Local;
 use std::io::Write;
 use tauri::{AppHandle, Manager};
 
-fn append_log(app: &AppHandle, level: &str, message: &str) {
+pub(crate) fn append_log(app: &AppHandle, level: &str, message: &str) {
     let Ok(log_dir) = app.path().app_log_dir() else { return };
     let _ = std::fs::create_dir_all(&log_dir);
     let now = Local::now();

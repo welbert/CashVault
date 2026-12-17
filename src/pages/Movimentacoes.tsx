@@ -2,6 +2,7 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import { useEffect, useState } from "react";
 import { DeleteTransactionModal } from "../components/DeleteTransactionModal";
 import { InstallmentGroupModal } from "../components/InstallmentGroupModal";
+import { InvoiceModal } from "../components/InvoiceModal";
 import { TagPicker } from "../components/TagPicker";
 import { TransactionModal } from "../components/TransactionModal";
 import { TransactionRow } from "../components/TransactionRow";
@@ -26,6 +27,7 @@ export function Movimentacoes() {
   const [loading, setLoading] = useState(true);
   const [modal, setModal] = useState<{ kind: TransactionKind; editing: Transaction | null } | null>(null);
   const [viewGroupId, setViewGroupId] = useState<number | null>(null);
+  const [viewInvoiceId, setViewInvoiceId] = useState<number | null>(null);
   const [exporting, setExporting] = useState(false);
   const [importing, setImporting] = useState(false);
   const [availableTags, setAvailableTags] = useState<TagWithUsage[]>([]);
@@ -262,6 +264,7 @@ export function Movimentacoes() {
                 onEdit={(tx) => setModal({ kind: tx.type, editing: tx })}
                 onDelete={handleDelete}
                 onViewGroup={(tx) => setViewGroupId(tx.installmentGroupId)}
+                onViewInvoice={(tx) => setViewInvoiceId(tx.invoiceId)}
               />
             ))}
           </div>
@@ -272,6 +275,7 @@ export function Movimentacoes() {
         open={!!modal}
         kind={modal?.kind ?? "in"}
         editing={modal?.editing ?? null}
+        profileId={profile?.id ?? 0}
         defaultDate={todayIso()}
         availableTags={availableTags}
         onClose={() => setModal(null)}
@@ -280,6 +284,15 @@ export function Movimentacoes() {
         onUpdate={handleUpdate}
         onRenameGroup={handleRenameGroup}
         onCreateTag={handleCreateTag}
+        onInvoiceSaved={reload}
+      />
+
+      <InvoiceModal
+        invoiceId={viewInvoiceId}
+        availableTags={availableTags}
+        onCreateTag={handleCreateTag}
+        onClose={() => setViewInvoiceId(null)}
+        onChanged={reload}
       />
 
       <InstallmentGroupModal

@@ -6,8 +6,11 @@ use rusqlite::{params, Connection, ToSql};
 use std::collections::HashMap;
 use tauri::State;
 
-const SELECT_COLUMNS: &str =
-    "id, user_id, type, name, date, amount, installment_group_id, installment_index, installment_count";
+/// `invoice_name` via subquery (em vez de JOIN) pra a mesma lista de colunas servir
+/// tanto à query simples quanto à com JOIN em transaction_tags + DISTINCT.
+const SELECT_COLUMNS: &str = "id, user_id, type, name, date, amount, installment_group_id, installment_index, installment_count,
+     invoice_id, (SELECT i.name FROM invoices i WHERE i.id = transactions.invoice_id) AS invoice_name,
+     invoice_installment_index, invoice_installment_count, is_fixed";
 
 fn map_row(row: &rusqlite::Row) -> rusqlite::Result<Transaction> {
     Ok(Transaction {
@@ -20,13 +23,18 @@ fn map_row(row: &rusqlite::Row) -> rusqlite::Result<Transaction> {
         installment_group_id: row.get(6)?,
         installment_index: row.get(7)?,
         installment_count: row.get(8)?,
+        invoice_id: row.get(9)?,
+        invoice_name: row.get(10)?,
+        invoice_installment_index: row.get(11)?,
+        invoice_installment_count: row.get(12)?,
+        is_fixed: row.get(13)?,
         tags: Vec::new(),
     })
 }
 
 /// Busca as tags de todas as transações informadas em uma única query e as
 /// atribui ao campo `tags` de cada uma (evita N+1 quando a lista é grande).
-fn attach_tags(conn: &Connection, mut txns: Vec<Transaction>) -> Result<Vec<Transaction>, String> {
+pub(crate) fn attach_tags(conn: &Connection, mut txns: Vec<Transaction>) -> Result<Vec<Transaction>, String> {
     if txns.is_empty() {
         return Ok(txns);
     }
@@ -280,6 +288,18 @@ pub fn create_installment_purchase(
     Ok(ids)
 }
 
+/// Item de fatura não pode ser editado/removido sozinho (quebraria a soma da
+/// fatura) — só pela fatura inteira (commands/invoices.rs).
+fn reject_invoice_item(conn: &Connection, id: i64) -> Result<(), String> {
+    let invoice_id: Option<i64> = conn
+        .query_row("SELECT invoice_id FROM transactions WHERE id = ?1", params![id], |row| row.get(0))
+        .unwrap_or(None);
+    if invoice_id.is_some() {
+        return Err("Este lançamento é item de uma fatura — edite ou exclua pela fatura.".to_string());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub fn update_transaction(
     id: i64,
@@ -296,6 +316,7 @@ pub fn update_transaction(
         return Err("Valor deve ser maior que zero".to_string());
     }
     let conn = state.db.lock().unwrap();
+    reject_invoice_item(&conn, id)?;
     conn.execute(
         "UPDATE transactions SET name = ?1, date = ?2, amount = ?3, updated_at = datetime('now') WHERE id = ?4",
         params![name.trim(), date, amount, id],
@@ -310,6 +331,7 @@ pub fn update_transaction(
 #[tauri::command]
 pub fn delete_transaction(id: i64, state: State<AppState>) -> Result<(), String> {
     let conn = state.db.lock().unwrap();
+    reject_invoice_item(&conn, id)?;
     conn.execute("DELETE FROM transactions WHERE id = ?1", params![id])
         .map_err(|e| e.to_string())?;
     Ok(())

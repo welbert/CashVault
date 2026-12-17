@@ -1,6 +1,6 @@
 [package]
 name = "cashvault-app"
-version = "0.3.2"
+version = "0.4.0"
 description = "CashVault"
 authors = ["you"]
 edition = "2021"
@@ -27,3 +27,4 @@ rusqlite = { version = "0.40.1", features = ["bundled"] }
 chrono = { version = "0.4.45", features = ["clock"] }
 csv = "1"
 tauri-plugin-process = "2.3.1"
+ureq = { version = "2", default-features = false, features = ["tls"] }

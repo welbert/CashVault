@@ -1,6 +1,8 @@
+mod cdi_fetch;
 mod commands;
 mod db;
 mod models;
+mod yield_model;
 
 use rusqlite::{params, Connection};
 use std::path::PathBuf;
@@ -74,9 +76,23 @@ pub fn run() {
             commands::bills::update_bill,
             commands::bills::delete_bill,
             commands::bills::pay_bill,
+            commands::invoices::get_default_card,
+            commands::invoices::create_invoice,
+            commands::invoices::update_invoice,
+            commands::invoices::delete_invoice,
+            commands::invoices::get_invoice,
+            commands::invoices::suggest_invoice_items,
+            commands::invoices::get_invoice_draft,
+            commands::invoices::save_invoice_draft,
+            commands::invoices::delete_invoice_draft,
             commands::export::export_transactions_csv,
             commands::import::import_transactions_csv,
             commands::reports::get_dashboard,
+            commands::yields::get_yield_settings,
+            commands::yields::save_yield_settings,
+            commands::yields::get_yield_status,
+            commands::yields::confirm_yield,
+            commands::yields::dismiss_yield_month,
             commands::dashboard_layout::get_dashboard_layout,
             commands::dashboard_layout::save_dashboard_layout,
             commands::logging::write_log,

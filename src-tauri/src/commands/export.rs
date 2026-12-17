@@ -18,7 +18,9 @@ pub fn export_transactions_csv(
 
     let mut stmt = conn
         .prepare(
-            "SELECT type, name, date, amount, installment_index, installment_count
+            "SELECT type, name, date, amount,
+                    COALESCE(installment_index, invoice_installment_index),
+                    COALESCE(installment_count, invoice_installment_count)
              FROM transactions WHERE user_id = ?1 AND date >= ?2 AND date <= ?3
              ORDER BY date, id",
         )

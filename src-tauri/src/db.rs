@@ -49,6 +49,13 @@ fn init_db(conn: &Connection) -> rusqlite::Result<()> {
             bill_id               INTEGER NULL REFERENCES bills(id) ON DELETE SET NULL,
             bill_year             INTEGER NULL,
             bill_month            INTEGER NULL,
+            -- Item de fatura (ver tabela `invoices`). invoice_installment_* é só um RÓTULO
+            -- k/n digitado pelo usuário (ambos nulos ou ambos preenchidos, validado em
+            -- commands/invoices.rs) — não tem relação com installment_group_*, que gera N lançamentos.
+            invoice_id                INTEGER NULL REFERENCES invoices(id) ON DELETE CASCADE,
+            invoice_installment_index INTEGER NULL,
+            invoice_installment_count INTEGER NULL,
+            is_fixed                  INTEGER NOT NULL DEFAULT 0,
             created_at            TEXT NOT NULL DEFAULT (datetime('now')),
             updated_at            TEXT NOT NULL DEFAULT (datetime('now')),
             CHECK (
@@ -70,6 +77,38 @@ fn init_db(conn: &Connection) -> rusqlite::Result<()> {
             updated_at    TEXT    NOT NULL DEFAULT (datetime('now'))
         );
         CREATE INDEX IF NOT EXISTS idx_targets_user_kind ON targets(user_id, kind);
+
+        -- Cartões de crédito. Sem UI de cartões ainda: todo perfil tem um cartão padrão
+        -- (Cartão principal, o de menor id — ver `ensure_default_card`).
+        CREATE TABLE IF NOT EXISTS cards (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            name       TEXT    NOT NULL,
+            created_at TEXT    NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_cards_user ON cards(user_id);
+
+        -- Fatura de cartão: cabeçalho (nome, data de pagamento, total). Os itens são
+        -- transações 'out' reais com transactions.invoice_id apontando pra cá.
+        CREATE TABLE IF NOT EXISTS invoices (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            card_id    INTEGER NOT NULL REFERENCES cards(id),
+            name       TEXT    NOT NULL,
+            date       TEXT    NOT NULL,
+            total      REAL    NOT NULL,
+            created_at TEXT    NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT    NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_invoices_card_date ON invoices(card_id, date);
+
+        -- Rascunho da fatura em edição, um por cartão. `payload` é JSON opaco pro
+        -- backend (formato definido pelo frontend, src/lib/invoice.ts).
+        CREATE TABLE IF NOT EXISTS invoice_drafts (
+            card_id    INTEGER PRIMARY KEY REFERENCES cards(id) ON DELETE CASCADE,
+            payload    TEXT    NOT NULL,
+            updated_at TEXT    NOT NULL DEFAULT (datetime('now'))
+        );
 
         CREATE TABLE IF NOT EXISTS config (
             key   TEXT PRIMARY KEY,
@@ -103,6 +142,35 @@ fn init_db(conn: &Connection) -> rusqlite::Result<()> {
             size       TEXT    NOT NULL,
             visible    INTEGER NOT NULL DEFAULT 1,
             UNIQUE(user_id, card_key)
+        );
+
+        -- Regra de rendimento do caixa, uma linha por perfil (sem linha = defaults,
+        -- desativado). Genérica: % do CDI, carência por depósito em dias corridos,
+        -- retroativo ou não, e a tag que marca a entrada de rendimento confirmada.
+        CREATE TABLE IF NOT EXISTS yield_settings (
+            user_id     INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+            enabled     INTEGER NOT NULL DEFAULT 0,
+            cdi_pct     REAL    NOT NULL DEFAULT 100,
+            grace_days  INTEGER NOT NULL DEFAULT 30,
+            retroactive INTEGER NOT NULL DEFAULT 1,
+            tag_id      INTEGER NULL REFERENCES tags(id) ON DELETE SET NULL,
+            updated_at  TEXT    NOT NULL DEFAULT (datetime('now'))
+        );
+
+        -- Cache global da taxa CDI diária (série 12 do SGS/Banco Central, % ao dia
+        -- útil). Só dias úteis aparecem.
+        CREATE TABLE IF NOT EXISTS cdi_rates (
+            date TEXT PRIMARY KEY,
+            rate REAL NOT NULL
+        );
+        -- Mês anterior cujo rendimento o usuário dispensou (Dispensar no banner do
+        -- card Saldo em caixa): get_yield_status não volta a oferecê-lo. Só esconde o
+        -- banner — um lançamento com a tag no mês continua contando como lançado.
+        CREATE TABLE IF NOT EXISTS yield_dismissals (
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            year    INTEGER NOT NULL,
+            month   INTEGER NOT NULL,
+            PRIMARY KEY (user_id, year, month)
         );",
     )
 }
@@ -126,6 +194,22 @@ pub fn seed_default_tags(conn: &Connection, user_id: i64) -> Result<(), String> 
     Ok(())
 }
 
+pub const DEFAULT_CARD_NAME: &str = "Cartão principal";
+
+/// Garante que o perfil tenha o cartão padrão e devolve o id dele (o cartão de
+/// menor id do perfil). Chamado ao criar perfil e pelo comando `get_default_card`.
+pub fn ensure_default_card(conn: &Connection, user_id: i64) -> Result<i64, String> {
+    let existing: Option<i64> = conn
+        .query_row("SELECT MIN(id) FROM cards WHERE user_id = ?1", params![user_id], |row| row.get(0))
+        .map_err(|e| e.to_string())?;
+    if let Some(id) = existing {
+        return Ok(id);
+    }
+    conn.execute("INSERT INTO cards (user_id, name) VALUES (?1, ?2)", params![user_id, DEFAULT_CARD_NAME])
+        .map_err(|e| e.to_string())?;
+    Ok(conn.last_insert_rowid())
+}
+
 /// (card_key, x, y, size) do layout padrão do Dashboard — ver decisão 14 de
 /// dashboard-customizavel-plano.md. Não tenta reproduzir pixel a pixel o
 /// layout assimétrico antigo, só usa os tamanhos do grid 6 colunas em ordem de leitura.
@@ -136,6 +220,7 @@ pub const DEFAULT_DASHBOARD_LAYOUT: &[(&str, i64, i64, &str)] = &[
     ("variacao_mensal", 2, 0, "2x1"),
     ("saldo_caixa", 4, 0, "2x1"),
     ("resumo_mes", 0, 1, "2x1"),
+    ("media_mensal", 0, 2, "2x1"),
     ("meta_principal", 2, 1, "2x2"),
     ("compra_principal", 4, 1, "2x2"),
     ("fluxo_caixa", 0, 3, "6x2"),
@@ -213,6 +298,76 @@ fn migrate_db(conn: &Connection) {
         [],
     );
     migrate_dashboard_layout_size_scheme(conn);
+    migrate_invoices(conn);
+    migrate_yield(conn);
+}
+
+/// Rendimento do caixa (`yield_settings`, cache `cdi_rates`, `yield_dismissals`). Tabelas novas, sem
+/// coluna nova em tabela existente — basta o mesmo CREATE ... IF NOT EXISTS do init_db.
+fn migrate_yield(conn: &Connection) {
+    let _ = conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS yield_settings (
+            user_id     INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+            enabled     INTEGER NOT NULL DEFAULT 0,
+            cdi_pct     REAL    NOT NULL DEFAULT 100,
+            grace_days  INTEGER NOT NULL DEFAULT 30,
+            retroactive INTEGER NOT NULL DEFAULT 1,
+            tag_id      INTEGER NULL REFERENCES tags(id) ON DELETE SET NULL,
+            updated_at  TEXT    NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE TABLE IF NOT EXISTS cdi_rates (
+            date TEXT PRIMARY KEY,
+            rate REAL NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS yield_dismissals (
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            year    INTEGER NOT NULL,
+            month   INTEGER NOT NULL,
+            PRIMARY KEY (user_id, year, month)
+        );",
+    );
+}
+
+/// Faturas de cartão (cards, invoices, invoice_drafts + colunas de item de fatura
+/// em `transactions`). Idempotente: CREATE ... IF NOT EXISTS, ALTERs cujo erro
+/// "coluna já existe" é ignorado, e o seed do cartão padrão só insere pra quem não tem.
+fn migrate_invoices(conn: &Connection) {
+    let _ = conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS cards (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            name       TEXT    NOT NULL,
+            created_at TEXT    NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_cards_user ON cards(user_id);
+        CREATE TABLE IF NOT EXISTS invoices (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            card_id    INTEGER NOT NULL REFERENCES cards(id),
+            name       TEXT    NOT NULL,
+            date       TEXT    NOT NULL,
+            total      REAL    NOT NULL,
+            created_at TEXT    NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT    NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_invoices_card_date ON invoices(card_id, date);
+        CREATE TABLE IF NOT EXISTS invoice_drafts (
+            card_id    INTEGER PRIMARY KEY REFERENCES cards(id) ON DELETE CASCADE,
+            payload    TEXT    NOT NULL,
+            updated_at TEXT    NOT NULL DEFAULT (datetime('now'))
+        );",
+    );
+    let _ = conn.execute("ALTER TABLE transactions ADD COLUMN invoice_id INTEGER REFERENCES invoices(id) ON DELETE CASCADE", []);
+    let _ = conn.execute("ALTER TABLE transactions ADD COLUMN invoice_installment_index INTEGER", []);
+    let _ = conn.execute("ALTER TABLE transactions ADD COLUMN invoice_installment_count INTEGER", []);
+    let _ = conn.execute("ALTER TABLE transactions ADD COLUMN is_fixed INTEGER NOT NULL DEFAULT 0", []);
+    // Só aqui (não em init_db): pra quem já tinha `transactions`, a coluna só existe depois do ALTER acima.
+    let _ = conn.execute("CREATE INDEX IF NOT EXISTS idx_transactions_invoice ON transactions(invoice_id)", []);
+    let _ = conn.execute(
+        "INSERT INTO cards (user_id, name)
+         SELECT u.id, ?1 FROM users u WHERE NOT EXISTS (SELECT 1 FROM cards c WHERE c.user_id = u.id)",
+        params![DEFAULT_CARD_NAME],
+    );
 }
 
 /// Esquema antigo de `dashboard_layout.size`: largura em "unidades" de 2 colunas
@@ -320,6 +475,41 @@ pub fn month_totals(conn: &Connection, user_id: i64, year: i64, month: i64) -> R
     .map_err(|e| e.to_string())
 }
 
+/// Média mensal de despesas e de lucro (recebido − despesas, mesma definição
+/// de `month_totals`) nos últimos `window` meses *fechados* antes de
+/// `(cur_year, cur_month)` — o mês corrente e os futuros ficam de fora
+/// (parcelas futuras já existem como lançamentos reais e distorceriam a média).
+/// Só entram na média os meses com pelo menos uma transação.
+/// Retorna `(meses_considerados, despesa_media, lucro_medio)`; com 0 meses, as médias são 0.
+pub fn monthly_average(
+    conn: &Connection,
+    user_id: i64,
+    cur_year: i64,
+    cur_month: i64,
+    window: i64,
+) -> Result<(i64, f64, f64), String> {
+    let (end_y, end_m) = prev_year_month(cur_year, cur_month);
+    let (mut start_y, mut start_m) = (cur_year, cur_month);
+    for _ in 0..window {
+        (start_y, start_m) = prev_year_month(start_y, start_m);
+    }
+    let start = format!("{start_y:04}-{start_m:02}-01");
+    let end = month_end_date(end_y, end_m);
+    conn.query_row(
+        "SELECT COUNT(*), COALESCE(AVG(out_total), 0), COALESCE(AVG(in_total - out_total), 0)
+         FROM (
+             SELECT strftime('%Y-%m', date) AS ym,
+                    SUM(CASE WHEN type='in' THEN amount ELSE 0 END) AS in_total,
+                    SUM(CASE WHEN type='out' THEN amount ELSE 0 END) AS out_total
+             FROM transactions WHERE user_id = ?1 AND date >= ?2 AND date <= ?3
+             GROUP BY ym
+         )",
+        params![user_id, start, end],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )
+    .map_err(|e| e.to_string())
+}
+
 /// Soma o valor das transações de um tipo no período por tag; transações sem
 /// tag nenhuma caem no bucket "Sem tag". Uma transação com N tags conta o
 /// valor cheio em cada uma delas (mesma semântica OR usada no filtro por tag).
@@ -361,4 +551,98 @@ pub fn months_with_data(conn: &Connection, user_id: i64, year: i64) -> Result<Ve
         .query_map(params![user_id, format!("{year:04}")], |row| row.get::<_, i64>(0))
         .map_err(|e| e.to_string())?;
     rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn has_column(conn: &Connection, table: &str, column: &str) -> bool {
+        let sql = format!("SELECT 1 FROM pragma_table_info('{table}') WHERE name = ?1");
+        conn.query_row(&sql, params![column], |_| Ok(())).is_ok()
+    }
+
+    #[test]
+    fn fresh_install_has_invoice_schema() {
+        let conn = open_connection(PathBuf::from(":memory:")).unwrap();
+        for col in ["invoice_id", "invoice_installment_index", "invoice_installment_count", "is_fixed"] {
+            assert!(has_column(&conn, "transactions", col), "{col}");
+        }
+        migrate_db(&conn); // idempotente
+        conn.execute("INSERT INTO users (name) VALUES ('A')", []).unwrap();
+        let card = ensure_default_card(&conn, 1).unwrap();
+        assert_eq!(ensure_default_card(&conn, 1).unwrap(), card);
+    }
+
+    #[test]
+    fn migrates_old_database() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, password_hash TEXT NULL,
+                password_salt BLOB NULL, base_balance REAL NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+             CREATE TABLE transactions (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, type TEXT NOT NULL,
+                name TEXT NOT NULL, date TEXT NOT NULL, amount REAL NOT NULL, installment_group_id INTEGER NULL,
+                installment_index INTEGER NULL, installment_count INTEGER NULL,
+                created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')));
+             INSERT INTO users (name) VALUES ('Antigo');
+             INSERT INTO transactions (user_id, type, name, date, amount) VALUES (1, 'out', 'X', '2026-01-01', 10);",
+        )
+        .unwrap();
+        init_db(&conn).unwrap();
+        migrate_db(&conn);
+        migrate_db(&conn);
+        assert!(has_column(&conn, "transactions", "invoice_id"));
+        assert!(has_column(&conn, "transactions", "is_fixed"));
+        let cards: i64 = conn.query_row("SELECT COUNT(*) FROM cards WHERE user_id = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(cards, 1);
+        let fixed: bool = conn.query_row("SELECT is_fixed FROM transactions WHERE id = 1", [], |r| r.get(0)).unwrap();
+        assert!(!fixed);
+    }
+
+    #[test]
+    fn deleting_profile_cascades_invoices() {
+        let conn = open_connection(PathBuf::from(":memory:")).unwrap();
+        conn.execute("INSERT INTO users (name) VALUES ('A')", []).unwrap();
+        let card = ensure_default_card(&conn, 1).unwrap();
+        conn.execute("INSERT INTO invoices (user_id, card_id, name, date, total) VALUES (1, ?1, 'F', '2026-01-10', 10)", params![card]).unwrap();
+        conn.execute("INSERT INTO transactions (user_id, type, name, date, amount, invoice_id) VALUES (1, 'out', 'I', '2026-01-10', 10, 1)", []).unwrap();
+        conn.execute("INSERT INTO invoice_drafts (card_id, payload) VALUES (?1, '{}')", params![card]).unwrap();
+        conn.execute("DELETE FROM users WHERE id = 1", []).unwrap();
+        for table in ["cards", "invoices", "invoice_drafts", "transactions"] {
+            let n: i64 = conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).unwrap();
+            assert_eq!(n, 0, "{table}");
+        }
+    }
+
+    #[test]
+    fn yield_settings_schema_and_fk_actions() {
+        let conn = open_connection(PathBuf::from(":memory:")).unwrap();
+        migrate_db(&conn); // idempotente
+        assert!(has_column(&conn, "yield_settings", "grace_days"));
+        assert!(has_column(&conn, "cdi_rates", "rate"));
+        conn.execute("INSERT INTO users (name) VALUES ('A')", []).unwrap();
+        conn.execute("INSERT INTO tags (user_id, name) VALUES (1, 'Rendimento')", []).unwrap();
+        conn.execute("INSERT INTO yield_settings (user_id, enabled, tag_id) VALUES (1, 1, 1)", []).unwrap();
+        conn.execute("DELETE FROM tags WHERE id = 1", []).unwrap();
+        let tag: Option<i64> = conn.query_row("SELECT tag_id FROM yield_settings WHERE user_id = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(tag, None, "apagar a tag desliga a regra (SET NULL), não apaga a config");
+        conn.execute("DELETE FROM users WHERE id = 1", []).unwrap();
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM yield_settings", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn yield_dismissals_schema_upgrade_and_cascade() {
+        // banco de antes da tabela: o migrate cria
+        let conn = open_connection(PathBuf::from(":memory:")).unwrap();
+        conn.execute_batch("DROP TABLE yield_dismissals").unwrap();
+        migrate_db(&conn);
+        migrate_db(&conn); // idempotente
+        assert!(has_column(&conn, "yield_dismissals", "month"));
+        conn.execute("INSERT INTO users (name) VALUES ('A')", []).unwrap();
+        conn.execute("INSERT INTO yield_dismissals (user_id, year, month) VALUES (1, 2026, 11)", []).unwrap();
+        conn.execute("DELETE FROM users WHERE id = 1", []).unwrap();
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM yield_dismissals", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0);
+    }
 }

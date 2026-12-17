@@ -1,11 +1,15 @@
 use crate::db;
-use crate::models::{DashboardData, MonthSummary, SaldoPoint, TagAmount};
+use crate::models::{DashboardData, MonthSummary, MonthlyAverage, SaldoPoint, TagAmount};
+use chrono::Datelike;
 use crate::AppState;
 use tauri::State;
 
 /// Quantas fatias individuais o gráfico de pizza mostra antes de agrupar o
 /// resto em "Outros" (evita pizza ilegível quando há muitas tags).
 const TAG_CHART_LIMIT: usize = 5;
+
+/// Janela (em meses fechados) da média mensal — card "Média mensal" e previsão de meta/compra.
+const AVERAGE_WINDOW_MONTHS: i64 = 12;
 
 fn top_with_others(mut items: Vec<(String, f64)>) -> Vec<TagAmount> {
     items.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
@@ -33,19 +37,12 @@ fn pct_change(current: f64, previous: f64) -> Option<f64> {
 
 fn month_summary(conn: &rusqlite::Connection, user_id: i64, year: i64, month: i64) -> Result<MonthSummary, String> {
     let (in_total, out_total) = db::month_totals(conn, user_id, year, month)?;
-    let lucro = in_total - out_total;
-
-    let (py, pm) = db::prev_year_month(year, month);
-    let (prev_in, prev_out) = db::month_totals(conn, user_id, py, pm)?;
-    let prev_lucro = prev_in - prev_out;
-
     Ok(MonthSummary {
         year,
         month,
         in_total,
         out_total,
-        lucro,
-        pct_change: pct_change(lucro, prev_lucro),
+        lucro: in_total - out_total,
     })
 }
 
@@ -90,6 +87,12 @@ pub fn get_dashboard(user_id: i64, year: i64, month: i64, state: State<AppState>
     let in_by_tag = top_with_others(db::tag_breakdown(&conn, user_id, "in", &month_start, &end_of_month)?);
     let out_by_tag = top_with_others(db::tag_breakdown(&conn, user_id, "out", &month_start, &end_of_month)?);
 
+    // Média sempre relativa ao mês corrente *real* (não ao selecionado no Dashboard).
+    let today = chrono::Local::now().date_naive();
+    let (months_count, avg_out, avg_lucro) =
+        db::monthly_average(&conn, user_id, today.year() as i64, today.month() as i64, AVERAGE_WINDOW_MONTHS)?;
+    let current_saldo = db::current_saldo(&conn, user_id)?;
+
     Ok(DashboardData {
         month_totals,
         month_history,
@@ -101,5 +104,6 @@ pub fn get_dashboard(user_id: i64, year: i64, month: i64, state: State<AppState>
         months_with_data,
         in_by_tag,
         out_by_tag,
+        monthly_average: MonthlyAverage { months_count, avg_out, avg_lucro, current_saldo },
     })
 }

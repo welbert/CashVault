@@ -6,6 +6,8 @@ type Props = {
   placeholder?: string;
   autoFocus?: boolean;
   id?: string;
+  /** Substitui as classes padrão (ex: versão compacta dentro de um card). */
+  className?: string;
 };
 
 const MAX_DIGITS = 15;
@@ -28,7 +30,7 @@ function formatDigits(digits: string): string {
  * caixas eletrônicos/apps bancários — "1" vira R$ 0,01, mais um "0" vira R$ 0,10.
  * Use este componente em qualquer input de R$ do app para manter o comportamento idêntico.
  */
-export function MoneyInput({ value, onChange, placeholder, autoFocus, id }: Props) {
+export function MoneyInput({ value, onChange, placeholder, autoFocus, id, className }: Props) {
   const [digits, setDigits] = useState(() => centsToDigits(value));
   const lastEmitted = useRef(value);
 
@@ -79,7 +81,7 @@ export function MoneyInput({ value, onChange, placeholder, autoFocus, id }: Prop
       onChange={() => {}}
       placeholder={placeholder}
       autoFocus={autoFocus}
-      className="rounded-xl border border-theme-border bg-theme-bg px-3.5 py-3 text-sm text-theme-1 outline-none focus:border-violet-400"
+      className={className ?? "rounded-xl border border-theme-border bg-theme-bg px-3.5 py-3 text-sm text-theme-1 outline-none focus:border-violet-400"}
     />
   );
 }

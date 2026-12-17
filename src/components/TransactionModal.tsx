@@ -3,11 +3,14 @@ import { useEscapeClose } from "../hooks/useEscapeClose";
 import { TagWithUsage, Transaction, TransactionKind } from "../lib/api";
 import { fmt } from "../lib/format";
 import { ConfirmModal } from "./ConfirmModal";
+import { InvoiceCreatePanel } from "./InvoiceCreatePanel";
 import { MoneyInput } from "./MoneyInput";
 import { TagAssignPicker } from "./TagAssignPicker";
 
 type Props = {
   open: boolean;
+  /** Perfil ativo — usado pelo modo "Fatura" (cartão padrão, rascunho, sugestão). */
+  profileId: number;
   kind: TransactionKind;
   editing: Transaction | null;
   defaultDate: string;
@@ -24,10 +27,15 @@ type Props = {
   onUpdate: (data: { name: string; date: string; amount: number; tagIds: number[] }) => Promise<void>;
   onRenameGroup: (groupId: number, name: string) => Promise<void>;
   onCreateTag: (name: string) => Promise<TagWithUsage>;
+  /** Chamado depois de registrar uma fatura pelo modo "Fatura" (recarregar a tela). */
+  onInvoiceSaved: () => Promise<void>;
 };
+
+type ExpenseMode = "simples" | "fatura";
 
 export function TransactionModal({
   open,
+  profileId,
   kind,
   editing,
   defaultDate,
@@ -38,6 +46,7 @@ export function TransactionModal({
   onUpdate,
   onRenameGroup,
   onCreateTag,
+  onInvoiceSaved,
 }: Props) {
   const [name, setName] = useState("");
   const [date, setDate] = useState(defaultDate);
@@ -49,6 +58,14 @@ export function TransactionModal({
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [confirmingClose, setConfirmingClose] = useState(false);
+  // Registrar uma saída simples fecha o modal e desmonta o painel Fatura: com fatura
+  // digitada (não salva), pergunta antes em vez de perder o conteúdo em silêncio.
+  const [confirmingDropInvoice, setConfirmingDropInvoice] = useState(false);
+  // Modo "Fatura" só existe em Nova saída. O painel fica montado depois de aberto
+  // uma vez (só escondido) pra não perder o que foi digitado ao alternar os modos.
+  const [mode, setMode] = useState<ExpenseMode>("simples");
+  const [invoiceOpened, setInvoiceOpened] = useState(false);
+  const [invoiceDirty, setInvoiceDirty] = useState(false);
 
   const isEditingInstallment = !!editing?.installmentCount;
 
@@ -74,13 +91,17 @@ export function TransactionModal({
     setTagIds(initial.tagIds);
     setError(null);
     setConfirmingClose(false);
+    setConfirmingDropInvoice(false);
+    setMode("simples");
+    setInvoiceOpened(false);
+    setInvoiceDirty(false);
   }, [open, editing, defaultDate]);
 
   function toggleTag(id: number) {
     setTagIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   }
 
-  const dirty =
+  const simpleDirty =
     name !== initialRef.current.name ||
     date !== initialRef.current.date ||
     amount !== initialRef.current.amount ||
@@ -88,6 +109,7 @@ export function TransactionModal({
     installments !== initialRef.current.installments ||
     tagIds.length !== initialRef.current.tagIds.length ||
     tagIds.some((id) => !initialRef.current.tagIds.includes(id));
+  const dirty = simpleDirty || invoiceDirty;
 
   function attemptClose() {
     if (dirty) {
@@ -102,6 +124,13 @@ export function TransactionModal({
   if (!open) return null;
 
   const isExpense = kind === "out";
+  const canUseInvoice = isExpense && !editing;
+  const isInvoice = canUseInvoice && mode === "fatura";
+
+  function switchMode(next: ExpenseMode) {
+    setMode(next);
+    if (next === "fatura") setInvoiceOpened(true);
+  }
   const title = editing ? `Editar ${isExpense ? "saída" : "entrada"}` : `Nova ${isExpense ? "saída" : "entrada"}`;
   const installmentCountValue = parseInt(installments, 10);
   const perInstallment = payType === "parcelado" && amount > 0 && installmentCountValue > 0 ? amount / installmentCountValue : 0;
@@ -112,6 +141,14 @@ export function TransactionModal({
       setError("Preencha nome, data e valor corretamente.");
       return;
     }
+    if (canUseInvoice && invoiceDirty) {
+      setConfirmingDropInvoice(true);
+      return;
+    }
+    await save();
+  }
+
+  async function save() {
     setSaving(true);
     try {
       if (editing) {
@@ -145,14 +182,50 @@ export function TransactionModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-5 backdrop-blur-sm" onClick={attemptClose}>
-      <div className="w-full max-w-sm rounded-2xl border border-violet-400/20 bg-theme-surface p-7" onClick={(e) => e.stopPropagation()}>
+      <div
+        className={`max-h-[92vh] w-full overflow-y-auto rounded-2xl border border-violet-400/20 bg-theme-surface p-7 ${isInvoice ? "max-w-xl" : "max-w-sm"}`}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="mb-5 flex items-center justify-between">
           <h3 className="text-lg font-semibold text-theme-1">{title}</h3>
           <button onClick={attemptClose} className="text-theme-4 hover:text-theme-1">
             ✕
           </button>
         </div>
-        <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+        {canUseInvoice && (
+          <div className="mb-4 flex gap-2">
+            {(["simples", "fatura"] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => switchMode(m)}
+                className={`flex-1 rounded-xl border py-2.5 text-sm font-semibold transition-colors ${
+                  mode === m
+                    ? "border-transparent bg-gradient-to-br from-violet-700 to-violet-400 text-theme-bg"
+                    : "border-theme-border bg-theme-bg text-theme-3 hover:border-violet-400/50"
+                }`}
+              >
+                {m === "simples" ? "Saída simples" : "Fatura"}
+              </button>
+            ))}
+          </div>
+        )}
+        {canUseInvoice && invoiceOpened && (
+          <div className={isInvoice ? "" : "hidden"}>
+            <InvoiceCreatePanel
+              profileId={profileId}
+              defaultDate={defaultDate}
+              availableTags={availableTags}
+              onCreateTag={onCreateTag}
+              onDirtyChange={setInvoiceDirty}
+              onRegistered={async () => {
+                await onInvoiceSaved();
+                onClose();
+              }}
+            />
+          </div>
+        )}
+        <form onSubmit={handleSubmit} className={`flex flex-col gap-4 ${isInvoice ? "hidden" : ""}`}>
           <label className="flex flex-col gap-1.5">
             <span className="font-mono text-xs uppercase tracking-wide text-theme-3">Nome</span>
             <input
@@ -266,6 +339,19 @@ export function TransactionModal({
         danger
         onConfirm={onClose}
         onCancel={() => setConfirmingClose(false)}
+      />
+      <ConfirmModal
+        open={confirmingDropInvoice}
+        title="Descartar a fatura digitada?"
+        message="A fatura preenchida no modo Fatura não foi registrada nem salva como rascunho e será perdida ao registrar esta saída simples."
+        confirmLabel="Registrar e descartar fatura"
+        cancelLabel="Voltar"
+        danger
+        onConfirm={() => {
+          setConfirmingDropInvoice(false);
+          void save();
+        }}
+        onCancel={() => setConfirmingDropInvoice(false)}
       />
     </div>
   );

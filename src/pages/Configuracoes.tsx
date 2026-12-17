@@ -6,9 +6,35 @@ import { ConfirmModal } from "../components/ConfirmModal";
 import { MoneyInput } from "../components/MoneyInput";
 import { useToast } from "../context/ToastContext";
 import { useActiveProfile } from "../hooks/useActiveProfile";
-import { api, UserSummary } from "../lib/api";
+import { api, TagWithUsage, UserSummary, YieldSettings } from "../lib/api";
 import { logger } from "../logger";
 import { getTheme, setTheme, Theme } from "../theme";
+
+const INPUT_CLASS =
+  "rounded-xl border border-theme-border bg-theme-bg px-3.5 py-3 text-sm text-theme-1 outline-none focus:border-violet-400";
+
+function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label: string }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      onClick={() => onChange(!checked)}
+      className="group flex items-center gap-3 self-start text-sm text-theme-1"
+    >
+      <span
+        className={`relative h-5 w-9 rounded-full border transition-colors ${
+          checked ? "border-violet-400 bg-violet-400" : "border-theme-border bg-theme-bg group-hover:border-violet-400/50"
+        }`}
+      >
+        <span
+          className={`absolute top-0.5 h-3.5 w-3.5 rounded-full transition-all ${checked ? "left-4 bg-theme-bg" : "left-0.5 bg-theme-4"}`}
+        />
+      </span>
+      {label}
+    </button>
+  );
+}
 
 const THEME_OPTIONS: { value: Theme; label: string }[] = [
   { value: "system", label: "Sistema" },
@@ -32,6 +58,10 @@ export function Configuracoes() {
   const [backupFolder, setBackupFolder] = useState<string | null>(null);
   const [importPath, setImportPath] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
+  const [yieldSettings, setYieldSettings] = useState<YieldSettings | null>(null);
+  const [cdiPctText, setCdiPctText] = useState("100");
+  const [graceDaysText, setGraceDaysText] = useState("30");
+  const [tags, setTags] = useState<TagWithUsage[]>([]);
 
   useEffect(() => {
     if (profile) {
@@ -39,6 +69,47 @@ export function Configuracoes() {
       setBaseBalance(profile.baseBalance);
     }
   }, [profile]);
+
+  useEffect(() => {
+    if (!profile) return;
+    api.yields
+      .getSettings(profile.id)
+      .then((ys) => {
+        setYieldSettings(ys);
+        setCdiPctText(String(ys.cdiPct).replace(".", ","));
+        setGraceDaysText(String(ys.graceDays));
+      })
+      .catch((err) => logger.error("falha ao carregar regra de rendimento", err));
+    api.tags.list(profile.id).then(setTags).catch((err) => logger.error("falha ao listar tags", err));
+  }, [profile]);
+
+  async function handleSaveYield(e: FormEvent) {
+    e.preventDefault();
+    if (!profile || !yieldSettings) return;
+    const cdiPct = Number(cdiPctText.replace(",", "."));
+    const graceDays = Number(graceDaysText);
+    if (!Number.isFinite(cdiPct) || cdiPct <= 0 || cdiPct > 1000) {
+      toast.show("% do CDI deve ser um número entre 0 e 1000.", "error");
+      return;
+    }
+    if (!Number.isInteger(graceDays) || graceDays < 0 || graceDays > 3650) {
+      toast.show("Carência deve ser um número inteiro de dias, de 0 a 3650.", "error");
+      return;
+    }
+    if (yieldSettings.enabled && yieldSettings.tagId == null) {
+      toast.show("Escolha a tag do rendimento para ativar.", "error");
+      return;
+    }
+    const next = { ...yieldSettings, cdiPct, graceDays };
+    try {
+      await api.yields.saveSettings(profile.id, next);
+      setYieldSettings(next);
+      toast.show("Regra de rendimento salva.", "success");
+    } catch (err) {
+      logger.error("falha ao salvar regra de rendimento", err);
+      toast.show("Não foi possível salvar a regra de rendimento.", "error");
+    }
+  }
 
   async function reloadUsers() {
     try {
@@ -237,6 +308,71 @@ export function Configuracoes() {
           </button>
         </form>
       </section>
+
+      {yieldSettings && (
+        <section className="rounded-2xl border border-theme-border bg-theme-surface p-6">
+          <h2 className="mb-2 text-lg font-semibold text-theme-1">Rendimento do caixa</h2>
+          <p className="mb-4 text-sm text-theme-3">
+            Estima quanto o saldo em caixa rende pela taxa CDI diária (buscada na API pública do Banco Central) e mostra no card
+            "Saldo em caixa". No último dia do mês dá para confirmar o valor ou ajustar para o valor real — vira uma entrada com a tag
+            escolhida abaixo.
+          </p>
+          <form onSubmit={handleSaveYield} className="flex flex-col gap-4">
+            <Toggle
+              checked={yieldSettings.enabled}
+              onChange={(enabled) => setYieldSettings({ ...yieldSettings, enabled })}
+              label="Calcular rendimento do caixa"
+            />
+            <div className="grid grid-cols-2 gap-4">
+              <label className="flex flex-col gap-1.5">
+                <span className="font-mono text-xs uppercase tracking-wide text-theme-3">% do CDI</span>
+                <input inputMode="decimal" value={cdiPctText} onChange={(e) => setCdiPctText(e.target.value)} className={INPUT_CLASS} />
+              </label>
+              <label className="flex flex-col gap-1.5">
+                <span className="font-mono text-xs uppercase tracking-wide text-theme-3">Carência (dias corridos)</span>
+                <input inputMode="numeric" value={graceDaysText} onChange={(e) => setGraceDaysText(e.target.value)} className={INPUT_CLASS} />
+              </label>
+            </div>
+            <p className="-mt-2 text-xs text-theme-4">
+              A carência é contada por depósito: cada entrada só passa a render depois de ficar esse número de dias no caixa, e as saídas
+              usam primeiro o dinheiro mais antigo. Use 0 se o dinheiro rende desde o primeiro dia.
+            </p>
+            <Toggle
+              checked={yieldSettings.retroactive}
+              onChange={(retroactive) => setYieldSettings({ ...yieldSettings, retroactive })}
+              label="Retroativo ao fim da carência"
+            />
+            <p className="-mt-2 text-xs text-theme-4">
+              Ligado: quando um depósito completa a carência, recebe de uma vez o rendimento de todo o período de carência. Desligado: só
+              rende a partir do fim da carência.
+            </p>
+            <label className="flex flex-col gap-1.5">
+              <span className="font-mono text-xs uppercase tracking-wide text-theme-3">Tag do rendimento</span>
+              <select
+                value={yieldSettings.tagId ?? ""}
+                onChange={(e) => setYieldSettings({ ...yieldSettings, tagId: e.target.value ? Number(e.target.value) : null })}
+                className={`${INPUT_CLASS} hover:border-violet-400/50`}
+              >
+                <option value="">Nenhuma (rendimento inativo)</option>
+                {tags.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+              </select>
+              <span className="text-xs text-theme-4">
+                Um mês conta como lançado quando existe uma entrada com essa tag nele. Crie uma tag própria (ex.: "Rendimento") na tela Tags.
+              </span>
+            </label>
+            <button
+              type="submit"
+              className="self-start rounded-xl bg-gradient-to-br from-violet-700 to-violet-400 px-6 py-2.5 text-sm font-bold text-theme-bg transition hover:brightness-110"
+            >
+              Salvar
+            </button>
+          </form>
+        </section>
+      )}
 
       <section className="rounded-2xl border border-theme-border bg-theme-surface p-6">
         <h2 className="mb-4 text-lg font-semibold text-theme-1">Aparência</h2>

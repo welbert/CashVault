@@ -1,14 +1,16 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
+import { ConfirmModal } from "../components/ConfirmModal";
 import { DashboardGrid } from "../components/dashboard-cards/DashboardGrid";
 import { DeleteTransactionModal } from "../components/DeleteTransactionModal";
 import { InstallmentGroupModal } from "../components/InstallmentGroupModal";
+import { InvoiceModal } from "../components/InvoiceModal";
 import { TransactionModal } from "../components/TransactionModal";
 import { YearMonthBar } from "../components/YearMonthBar";
 import { useToast } from "../context/ToastContext";
 import { useActiveProfile } from "../hooks/useActiveProfile";
 import { useDashboard } from "../hooks/useDashboard";
-import { api, BillStatus, Target, TagWithUsage, Transaction, TransactionKind } from "../lib/api";
+import { api, BillStatus, Target, TagWithUsage, Transaction, TransactionKind, YieldLaunch, YieldMonthStatus, YieldStatus } from "../lib/api";
 import { fmt } from "../lib/format";
 import { logger } from "../logger";
 import { MONTH_NAMES } from "../strings";
@@ -31,9 +33,24 @@ export function Dashboard() {
   const [primaryPurchase, setPrimaryPurchase] = useState<Target | null>(null);
   const [modal, setModal] = useState<{ kind: TransactionKind; editing: Transaction | null } | null>(null);
   const [viewGroupId, setViewGroupId] = useState<number | null>(null);
+  const [viewInvoiceId, setViewInvoiceId] = useState<number | null>(null);
   const [availableTags, setAvailableTags] = useState<TagWithUsage[]>([]);
   const [bills, setBills] = useState<BillStatus[]>([]);
   const [deletingTx, setDeletingTx] = useState<Transaction | null>(null);
+  const [yieldStatus, setYieldStatus] = useState<YieldStatus | null>(null);
+  // Lançar/editar/dispensar rendimento em andamento. Fica aqui (não no card) porque o
+  // reload desmonta o grid e o estado local do card se perderia.
+  const [yieldBusy, setYieldBusy] = useState(false);
+  const [dismissingYield, setDismissingYield] = useState<YieldMonthStatus | null>(null);
+  // Cada busca de status leva um número; invalidar incrementa, e resposta de busca
+  // antiga (status de antes do lançamento) é descartada.
+  const yieldSeq = useRef(0);
+
+  /** Esconde o status atual (que ficou velho) e ignora buscas em andamento. */
+  function invalidateYieldStatus() {
+    yieldSeq.current += 1;
+    setYieldStatus(null);
+  }
 
   function changePeriod(y: number, m: number) {
     setSearchParams({ ano: String(y), mes: String(m) });
@@ -69,6 +86,22 @@ export function Dashboard() {
         setPrimaryPurchase(purchases.find((p) => p.isPrimary) ?? purchases[0] ?? null);
       })
       .catch((err) => logger.error("falha ao carregar metas/compras futuras", err));
+  }, [profile, data]);
+
+  // Pode buscar a taxa CDI na internet (backend, sem travar a UI) — não bloqueia o Dashboard.
+  useEffect(() => {
+    if (!profile) return;
+    let cancelled = false;
+    const seq = ++yieldSeq.current;
+    api.yields
+      .getStatus(profile.id)
+      .then((s) => {
+        if (!cancelled && seq === yieldSeq.current) setYieldStatus(s);
+      })
+      .catch((err) => logger.error("falha ao calcular rendimento do caixa", err));
+    return () => {
+      cancelled = true;
+    };
   }, [profile, data]);
 
   if (!profile || loading || !data) {
@@ -142,6 +175,61 @@ export function Dashboard() {
     }
   }
 
+  // O backend (confirm_yield) cria a entrada com a tag no último dia do mês e
+  // rejeita mês já lançado — um segundo clique nunca duplica o rendimento.
+  async function handleConfirmYield(m: YieldMonthStatus, amount: number) {
+    if (!profile || yieldBusy) return;
+    setYieldBusy(true);
+    try {
+      await api.yields.confirm(profile.id, m.year, m.month, Math.round(amount * 100) / 100);
+      toast.show("Rendimento lançado.", "success");
+    } catch (err) {
+      logger.error("falha ao lançar rendimento", err);
+      toast.show(typeof err === "string" ? err : "Não foi possível lançar o rendimento.", "error");
+    } finally {
+      // mesmo no erro (ex.: já lançado em outra tela) o status exibido pode estar velho
+      invalidateYieldStatus();
+      await reload();
+      setYieldBusy(false);
+    }
+  }
+
+  async function handleEditYield(launch: YieldLaunch, amount: number) {
+    if (yieldBusy) return;
+    setYieldBusy(true);
+    try {
+      // sem tagIds: mantém as tags da entrada
+      await api.transactions.update({ id: launch.transactionId, name: launch.name, date: launch.date, amount: Math.round(amount * 100) / 100 });
+      toast.show("Rendimento atualizado.", "success");
+      invalidateYieldStatus();
+      await reload();
+    } catch (err) {
+      logger.error("falha ao editar rendimento", err);
+      toast.show("Não foi possível editar o rendimento.", "error");
+    } finally {
+      setYieldBusy(false);
+    }
+  }
+
+  async function confirmDismissYield() {
+    const m = dismissingYield;
+    setDismissingYield(null);
+    if (!profile || !m || yieldBusy) return;
+    setYieldBusy(true);
+    try {
+      await api.yields.dismissMonth(profile.id, m.year, m.month);
+      // nada muda nos lançamentos: basta tirar o banner (e ignorar busca em andamento)
+      yieldSeq.current += 1;
+      setYieldStatus((s) => (s ? { ...s, previous: null } : s));
+      toast.show("Aviso do rendimento dispensado.", "success");
+    } catch (err) {
+      logger.error("falha ao dispensar rendimento do mês anterior", err);
+      toast.show("Não foi possível dispensar o aviso.", "error");
+    } finally {
+      setYieldBusy(false);
+    }
+  }
+
   const missingForGoal = primaryGoal ? Math.max(0, -primaryGoal.remaining) : 0;
   const missingForPurchase = primaryPurchase ? Math.max(0, -primaryPurchase.remaining) : 0;
   const pendingBills = bills.filter((b) => !b.paid && (b.frequency === "monthly" || month >= (b.dueMonth ?? 1)));
@@ -194,13 +282,34 @@ export function Dashboard() {
           onEditTransaction: (tx) => setModal({ kind: tx.type, editing: tx }),
           onDeleteTransaction: handleDelete,
           onViewGroup: (tx) => setViewGroupId(tx.installmentGroupId),
+          onViewInvoice: (tx) => setViewInvoiceId(tx.invoiceId),
+          yieldStatus,
+          onConfirmYield: handleConfirmYield,
+          onEditYield: handleEditYield,
+          onDismissYield: setDismissingYield,
+          yieldBusy,
         }}
+      />
+
+      <ConfirmModal
+        open={!!dismissingYield}
+        title="Dispensar este rendimento?"
+        message={
+          dismissingYield
+            ? `O aviso de rendimento de ${MONTH_NAMES[dismissingYield.month - 1].toLowerCase()}/${dismissingYield.year} não vai mais aparecer e nada será lançado. Se quiser lançar depois, registre uma entrada com a tag do rendimento em Movimentações.`
+            : ""
+        }
+        confirmLabel="Dispensar"
+        cancelLabel="Voltar"
+        onConfirm={confirmDismissYield}
+        onCancel={() => setDismissingYield(null)}
       />
 
       <TransactionModal
         open={!!modal}
         kind={modal?.kind ?? "in"}
         editing={modal?.editing ?? null}
+        profileId={profile.id}
         defaultDate={todayIso()}
         availableTags={availableTags}
         onClose={() => setModal(null)}
@@ -209,6 +318,15 @@ export function Dashboard() {
         onUpdate={handleUpdate}
         onRenameGroup={handleRenameGroup}
         onCreateTag={handleCreateTag}
+        onInvoiceSaved={reload}
+      />
+
+      <InvoiceModal
+        invoiceId={viewInvoiceId}
+        availableTags={availableTags}
+        onCreateTag={handleCreateTag}
+        onClose={() => setViewInvoiceId(null)}
+        onChanged={reload}
       />
 
       <InstallmentGroupModal
