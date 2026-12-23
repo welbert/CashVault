@@ -115,13 +115,13 @@ export const CARD_CATALOG: Record<CardKey, CardCatalogEntry> = {
   // donut de meta/compra é estreito — "4x2" (largura cheia) sobrava muito espaço vazio.
   meta_principal: {
     label: "Meta principal",
-    description: "Progresso da meta principal com a parte do saldo reservada para ela pela fila de prioridades de Metas & Compras (o saldo cobre primeiro os itens da frente), com a previsão de quando ela será atingida pelo lucro médio dos últimos 12 meses fechados, contando também o que falta para os itens da frente.",
+    description: "Progresso da meta principal de Metas & Compras comparada com o saldo inteiro (sozinha, sem descontar os outros itens), com quanto falta e a previsão de quando ela será atingida pelo lucro médio dos últimos 12 meses fechados.",
     allowedSizes: ["2x2"],
     component: MetaPrincipalCard,
   },
   compra_principal: {
     label: "Compra principal",
-    description: "Progresso da compra futura principal com a parte do saldo reservada para ela pela fila de prioridades de Metas & Compras (o saldo cobre primeiro os itens da frente), com a previsão de quando ela será atingida pelo lucro médio dos últimos 12 meses fechados, contando também o que falta para os itens da frente.",
+    description: "Progresso da compra futura principal de Metas & Compras comparada com o saldo inteiro (sozinha, sem descontar os outros itens), com quanto falta e a previsão de quando ela será atingida pelo lucro médio dos últimos 12 meses fechados.",
     allowedSizes: ["2x2"],
     component: CompraPrincipalCard,
   },

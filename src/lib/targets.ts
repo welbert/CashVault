@@ -20,10 +20,11 @@ export function isCompleted(t: Target): boolean {
 
 /**
  * A meta/compra que o Dashboard mostra: a marcada com ★; sem nenhuma marcada, a
- * primeira ativa na ordem da fila de prioridade. Compra concluída nunca é principal.
- * `targets` vem de `api.targets.list` (já na ordem da fila, concluídas no fim).
+ * ativa cadastrada primeiro (menor `id`). Compra concluída nunca é principal.
  */
 export function effectivePrimary(targets: Target[]): Target | null {
   const active = targets.filter((t) => !isCompleted(t));
-  return active.find((t) => t.isPrimary) ?? active[0] ?? null;
+  const marked = active.find((t) => t.isPrimary);
+  if (marked) return marked;
+  return active.reduce<Target | null>((first, t) => (first === null || t.id < first.id ? t : first), null);
 }

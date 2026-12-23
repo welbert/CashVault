@@ -329,6 +329,8 @@ fn migrate_db(conn: &Connection) {
 /// acabou de criar a coluna (banco de antes da fila): cada perfil recebe 1..N na
 /// ordem de cadastro (`id`), metas e compras na mesma fila. Nas execuções seguintes
 /// o ALTER falha ("coluna já existe") e a fila do usuário não é tocada.
+/// Desde a volta ao modelo "cada item contra o saldo inteiro", `priority` não é mais
+/// lida nem gravada pelo app (fica só pra não exigir rebuild da tabela no SQLite).
 fn migrate_target_priority(conn: &Connection) {
     let _ = conn.execute("ALTER TABLE targets ADD COLUMN icon TEXT NULL", []);
     let _ = conn.execute("ALTER TABLE targets ADD COLUMN completed_at TEXT NULL", []);

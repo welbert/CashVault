@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { ConfirmModal } from "../components/ConfirmModal";
-import { PriorityModal } from "../components/PriorityModal";
 import { TargetList } from "../components/TargetList";
 import { TargetFormData, TargetModal } from "../components/TargetModal";
 import { useToast } from "../context/ToastContext";
 import { useActiveProfile } from "../hooks/useActiveProfile";
-import { api, MonthlyAverage, Target, TargetKind } from "../lib/api";
-import { fmt } from "../lib/format";
+import { api, MonthlyAverage, Target, TargetKind, TargetsOverview } from "../lib/api";
+import { forecastLabel } from "../lib/forecast";
+import { centsSign, fmt } from "../lib/format";
 import { isCompleted } from "../lib/targets";
 import { logger } from "../logger";
 
@@ -24,22 +24,74 @@ function Stat({ icon, label, value, accent }: { icon: string; label: string; val
   );
 }
 
+/**
+ * "Todos os objetivos juntos": soma dos itens ativos contra o saldo inteiro. Os cards comparam
+ * cada item sozinho com o caixa todo; esta linha mostra se tudo cabe ao mesmo tempo.
+ */
+function OverviewLine({ overview, avg }: { overview: TargetsOverview; avg: MonthlyAverage | null }) {
+  const covered = centsSign(overview.missing) <= 0;
+  return (
+    <section
+      className="rounded-2xl border border-theme-border bg-theme-surface px-5 py-4"
+      title="Cada card compara a meta/compra sozinha com o saldo inteiro. Esta linha soma todas as metas e compras em aberto (compras concluídas ficam de fora) e mostra se o caixa cobre tudo ao mesmo tempo."
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-base font-semibold text-theme-1">
+          Todos os objetivos juntos <span className="text-xs font-normal text-theme-4" aria-hidden="true">ⓘ</span>
+        </h2>
+        {covered ? (
+          <span className="flex flex-wrap gap-1.5">
+            <span className="whitespace-nowrap rounded-lg bg-emerald-500/15 px-2.5 py-1 text-xs font-bold text-emerald-400">✓ o caixa cobre todos os objetivos</span>
+            {centsSign(overview.surplus) > 0 && (
+              <span className="whitespace-nowrap rounded-lg bg-emerald-500/15 px-2.5 py-1 text-xs font-bold text-emerald-400">+ {fmt(overview.surplus)}</span>
+            )}
+          </span>
+        ) : (
+          <span className="whitespace-nowrap rounded-lg bg-rose-500/15 px-2.5 py-1 text-xs font-bold text-rose-400">faltam {fmt(overview.missing)}</span>
+        )}
+      </div>
+      <div className="my-2.5 flex items-center gap-3">
+        <div className="h-2 flex-1 overflow-hidden rounded-full bg-theme-hover">
+          <div
+            className={`h-full rounded-full bg-gradient-to-r transition-all ${covered ? "from-emerald-600 to-emerald-400" : "from-violet-700 to-violet-300"}`}
+            style={{ width: `${Math.min(100, Math.max(0, overview.pct))}%` }}
+          />
+        </div>
+        <span className="min-w-[42px] text-right font-mono text-sm font-bold text-theme-1">{Math.floor(overview.pct)}%</span>
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-theme-3">
+        <span>
+          <strong className="mr-1 text-sm font-semibold text-theme-1">{fmt(overview.saldo)}</strong>
+          em caixa de {fmt(overview.totalValue)}
+        </span>
+        {!covered && avg && (
+          <span title="Mês atual + o que falta para todos os objetivos juntos, dividido pelo lucro médio dos últimos 12 meses fechados.">
+            Previsão para tudo: <strong className="text-theme-1">{forecastLabel(overview.missing, avg, "objetivos atingidos")}</strong>
+          </span>
+        )}
+      </div>
+    </section>
+  );
+}
+
 export function ComprasEMetas() {
   const { profile } = useActiveProfile();
   const toast = useToast();
-  // Todos os itens do perfil, na ordem da fila (ativos) com as compras concluídas no fim.
+  // Todos os itens do perfil, em ordem de cadastro (ativos) com as compras concluídas no fim.
   const [targets, setTargets] = useState<Target[]>([]);
+  const [overview, setOverview] = useState<TargetsOverview | null>(null);
   const [avg, setAvg] = useState<MonthlyAverage | null>(null);
   const [modal, setModal] = useState<{ kind: TargetKind; editing: Target | null } | null>(null);
   const [deleting, setDeleting] = useState<Target | null>(null);
-  const [ordering, setOrdering] = useState(false);
   // Compra aguardando confirmação de "✓ Compra concluída" (reabrir não pede confirmação).
   const [completing, setCompleting] = useState<Target | null>(null);
 
   async function reload() {
     if (!profile) return;
     try {
-      setTargets(await api.targets.list(profile.id));
+      const [list, totals] = await Promise.all([api.targets.list(profile.id), api.targets.overview(profile.id)]);
+      setTargets(list);
+      setOverview(totals);
     } catch (err) {
       logger.error("falha ao carregar metas/compras", err);
     }
@@ -57,10 +109,8 @@ export function ComprasEMetas() {
 
   const goals = useMemo(() => targets.filter((t) => t.kind === "goal"), [targets]);
   const purchases = useMemo(() => targets.filter((t) => t.kind === "purchase"), [targets]);
-  const queue = useMemo(() => targets.filter((t) => !isCompleted(t)), [targets]);
-  const rankOf = useMemo(() => new Map(queue.map((t, i) => [t.id, i + 1])), [queue]);
-  const activeTotal = queue.reduce((sum, t) => sum + t.targetValue, 0);
-  const saldo = targets[0]?.currentSaldo ?? avg?.currentSaldo ?? 0;
+  const activeTotal = overview?.totalValue ?? 0;
+  const saldo = overview?.saldo ?? avg?.currentSaldo ?? 0;
 
   async function handleSubmit(data: TargetFormData) {
     if (!profile || !modal) return;
@@ -111,20 +161,11 @@ export function ComprasEMetas() {
     try {
       await api.targets.setCompleted(target.id, completing);
       await reload();
-      toast.show(completing ? `"${target.name}" marcada como comprada.` : `"${target.name}" reaberta no fim da fila.`, "success");
+      toast.show(completing ? `"${target.name}" marcada como comprada.` : `"${target.name}" reaberta.`, "success");
     } catch (err) {
       logger.error("falha ao concluir/reabrir compra", err);
       toast.show("Não foi possível atualizar a compra.", "error");
     }
-  }
-
-  async function handleReorder(orderedIds: number[]) {
-    if (!profile) return;
-    // Recarrega só no sucesso: recarregar após uma falha gera uma `queue` nova, e o
-    // PriorityModal (efeito em [open, queue]) apagaria o erro e a ordem que o usuário montou.
-    // O erro é relançado pro modal mostrar.
-    await api.targets.reorder(profile.id, orderedIds);
-    await reload();
   }
 
   const sectionHeader = (title: string, kind: TargetKind) => (
@@ -144,14 +185,6 @@ export function ComprasEMetas() {
           <p className="mt-1.5 text-sm text-theme-3">Planeje seus objetivos e acompanhe seu progresso.</p>
         </div>
         <div className="flex flex-wrap gap-2.5">
-          <button
-            onClick={() => setOrdering(true)}
-            disabled={queue.length < 2}
-            title={queue.length < 2 ? "Cadastre ao menos dois itens ativos para ordenar" : "Definir em que ordem o saldo cobre metas e compras"}
-            className="rounded-xl border border-theme-border bg-theme-surface px-4 py-2.5 text-sm font-semibold text-theme-2 hover:border-violet-400 hover:text-theme-1 disabled:opacity-50 disabled:hover:border-theme-border disabled:hover:text-theme-2"
-          >
-            ⇅ Ordenar prioridades
-          </button>
           <button
             onClick={() => setModal({ kind: "purchase", editing: null })}
             className="rounded-xl border border-theme-border bg-theme-surface px-4 py-2.5 text-sm font-semibold text-violet-300 hover:border-violet-400"
@@ -174,12 +207,13 @@ export function ComprasEMetas() {
         <Stat icon="✅" label="Valor acumulado" value={fmt(saldo)} accent />
       </div>
 
+      {overview && overview.count > 0 && <OverviewLine overview={overview} avg={avg} />}
+
       <div className="grid grid-cols-[repeat(auto-fit,minmax(340px,1fr))] items-start gap-4">
         <section className="rounded-2xl border border-theme-border bg-theme-surface">
           {sectionHeader("Metas de longo prazo", "goal")}
           <TargetList
             targets={goals}
-            rankOf={rankOf}
             avg={avg}
             onEdit={(t) => setModal({ kind: "goal", editing: t })}
             onDelete={setDeleting}
@@ -192,7 +226,6 @@ export function ComprasEMetas() {
           {sectionHeader("Compras futuras", "purchase")}
           <TargetList
             targets={purchases}
-            rankOf={rankOf}
             avg={avg}
             onEdit={(t) => setModal({ kind: "purchase", editing: t })}
             onDelete={setDeleting}
@@ -204,15 +237,10 @@ export function ComprasEMetas() {
       </div>
 
       <TargetModal open={!!modal} kind={modal?.kind ?? "goal"} editing={modal?.editing ?? null} onClose={() => setModal(null)} onSubmit={handleSubmit} />
-      <PriorityModal open={ordering} queue={queue} onClose={() => setOrdering(false)} onSubmit={handleReorder} />
       <ConfirmModal
         open={!!deleting}
         title={deleting?.kind === "purchase" ? "Excluir compra?" : "Excluir meta?"}
-        message={
-          deleting && !isCompleted(deleting)
-            ? `"${deleting.name}" será excluída. O saldo reservado para ela passa para os próximos itens da fila.`
-            : `"${deleting?.name ?? ""}" será excluída.`
-        }
+        message={`"${deleting?.name ?? ""}" será excluída.`}
         confirmLabel="Excluir"
         danger
         onConfirm={confirmDelete}
@@ -221,7 +249,7 @@ export function ComprasEMetas() {
       <ConfirmModal
         open={!!completing}
         title="Marcar compra como concluída?"
-        message={`"${completing?.name ?? ""}" sai da fila de prioridades e o saldo reservado para ela passa para os próximos itens. Se reabrir depois, ela volta para o fim da fila.`}
+        message={`"${completing?.name ?? ""}" fica marcada como comprada e sai do progresso e da soma de "Todos os objetivos juntos" (não cria nenhum lançamento). Dá para reabrir depois.`}
         confirmLabel="Marcar como concluída"
         onConfirm={confirmCompleted}
         onCancel={() => setCompleting(null)}

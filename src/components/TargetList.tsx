@@ -5,10 +5,8 @@ import { centsSign, fmt } from "../lib/format";
 import { effectivePrimary, isCompleted, targetIcon } from "../lib/targets";
 
 type Props = {
-  /** Itens de um tipo só, na ordem de `api.targets.list` (fila, concluídas no fim). */
+  /** Itens de um tipo só, na ordem de `api.targets.list` (cadastro, concluídas no fim). */
   targets: Target[];
-  /** Posição (1-based) de cada item ativo na fila única de metas + compras. */
-  rankOf: Map<number, number>;
   /** null enquanto carrega — a linha de previsão fica oculta. */
   avg: MonthlyAverage | null;
   onEdit: (target: Target) => void;
@@ -23,9 +21,9 @@ function Badge({ className, children }: { className: string; children: ReactNode
 }
 
 /**
- * Etiquetas do card: "✓ Comprado" (concluída), "− falta" (ainda não coberta), "🏆 Meta batida"
- * ou "✓ Valor reservado" (coberta), e "+ sobra" só no último item da fila, quando o saldo
- * cobre a fila inteira e ainda sobra.
+ * Etiquetas do card: "✓ Comprado" (concluída), "− falta" (o saldo inteiro ainda não cobre o
+ * item), "🏆 Meta batida" ou "✓ Valor atingido" (coberta) e "+ sobra" (quanto o saldo passa
+ * do valor deste item, comparado sozinho).
  */
 function StatusBadges({ t }: { t: Target }) {
   if (isCompleted(t)) return <Badge className="bg-theme-hover text-violet-300">✓ Comprado</Badge>;
@@ -34,9 +32,9 @@ function StatusBadges({ t }: { t: Target }) {
   return (
     <span className="flex flex-wrap gap-1.5">
       {t.kind === "goal" && <Badge className="bg-amber-500/15 text-amber-400">🏆 Meta batida</Badge>}
-      {t.kind === "purchase" && !hasSurplus && <Badge className="bg-emerald-500/15 text-emerald-400">✓ Valor reservado</Badge>}
+      {t.kind === "purchase" && !hasSurplus && <Badge className="bg-emerald-500/15 text-emerald-400">✓ Valor atingido</Badge>}
       {hasSurplus && (
-        <span title="O que sobra do saldo depois de cobrir todas as metas e compras da fila">
+        <span title="Quanto o saldo passa do valor deste item, comparado sozinho (os outros itens não são descontados)">
           <Badge className="bg-emerald-500/15 text-emerald-400">+ {fmt(t.surplus)}</Badge>
         </span>
       )}
@@ -44,12 +42,12 @@ function StatusBadges({ t }: { t: Target }) {
   );
 }
 
-export function TargetList({ targets, rankOf, avg, onEdit, onDelete, onSetPrimary, onToggleCompleted, emptyLabel }: Props) {
+export function TargetList({ targets, avg, onEdit, onDelete, onSetPrimary, onToggleCompleted, emptyLabel }: Props) {
   if (targets.length === 0) {
     return <div className="px-5 py-7 text-center text-sm text-theme-4">{emptyLabel}</div>;
   }
 
-  // Sem nenhuma marcada, o Dashboard usa a primeira ativa da fila — reflete isso aqui.
+  // Sem nenhuma marcada, o Dashboard usa a ativa cadastrada primeiro — reflete isso aqui.
   const primaryId = effectivePrimary(targets)?.id ?? null;
 
   return (
@@ -58,7 +56,6 @@ export function TargetList({ targets, rankOf, avg, onEdit, onDelete, onSetPrimar
         const completed = isCompleted(t);
         const reachedGoal = t.kind === "goal" && centsSign(t.missing) <= 0;
         const isPrimary = t.id === primaryId;
-        const rank = rankOf.get(t.id);
         const bar = reachedGoal
           ? "from-amber-600 to-amber-400"
           : t.kind === "purchase"
@@ -92,14 +89,6 @@ export function TargetList({ targets, rankOf, avg, onEdit, onDelete, onSetPrimar
                     </button>
                   )}
                   <span className="truncate text-base font-semibold text-theme-1">{t.name}</span>
-                  {rank !== undefined && (
-                    <span
-                      className="shrink-0 rounded-md bg-theme-hover px-1.5 py-0.5 font-mono text-[11px] font-bold text-violet-300"
-                      title="Posição na fila de prioridades — o saldo cobre primeiro o #1, depois o #2…"
-                    >
-                      #{rank}
-                    </span>
-                  )}
                 </div>
                 <div className="flex shrink-0 gap-1.5">
                   <button
@@ -134,7 +123,7 @@ export function TargetList({ targets, rankOf, avg, onEdit, onDelete, onSetPrimar
                     <strong className="text-sm font-semibold text-theme-1">{fmt(t.targetValue)}</strong>
                   ) : (
                     <>
-                      <strong className="mr-1 text-sm font-semibold text-theme-1">{fmt(t.allocated)}</strong>
+                      <strong className="mr-1 text-sm font-semibold text-theme-1">{fmt(t.covered)}</strong>
                       de {fmt(t.targetValue)}
                     </>
                   )}
@@ -145,11 +134,11 @@ export function TargetList({ targets, rankOf, avg, onEdit, onDelete, onSetPrimar
               {!completed && avg && (
                 <div
                   className="mt-2 text-xs text-theme-3"
-                  title="Mês atual + o que falta para este item e para os que estão na frente da fila, dividido pelo lucro médio dos últimos 12 meses fechados."
+                  title="Mês atual + o que falta para este item (sozinho, contra o saldo inteiro), dividido pelo lucro médio dos últimos 12 meses fechados."
                 >
                   Previsão:{" "}
                   <strong className="text-theme-1">
-                    {forecastLabel(t.cumulativeNeeded, avg, t.kind === "goal" ? "meta atingida" : "compra atingida")}
+                    {forecastLabel(t.missing, avg, t.kind === "goal" ? "meta atingida" : "compra atingida")}
                   </strong>
                 </div>
               )}

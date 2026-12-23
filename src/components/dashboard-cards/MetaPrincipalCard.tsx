@@ -17,15 +17,15 @@ export function MetaPrincipalCard({ data, primaryGoal, missingForGoal }: Dashboa
           <div className="mt-4 flex justify-between border-t border-theme-border pt-3 text-xs text-theme-3">
             <span>{primaryGoal.name}</span>
             <strong className="text-theme-1">
-              {fmt(primaryGoal.allocated)} de {fmt(primaryGoal.targetValue)}
+              {fmt(primaryGoal.covered)} de {fmt(primaryGoal.targetValue)}
             </strong>
           </div>
           <div
             className="flex justify-between pt-2 text-xs text-theme-3"
-            title="Mês atual + o que falta para este item e para os que estão na frente da fila de prioridades, dividido pelo lucro médio dos últimos 12 meses fechados (ver card Média mensal)."
+            title="Mês atual + o que falta para este item (sozinho, contra o saldo inteiro), dividido pelo lucro médio dos últimos 12 meses fechados (ver card Média mensal)."
           >
             <span>Previsão</span>
-            <strong className="text-theme-1">{forecastLabel(primaryGoal.cumulativeNeeded, data.monthlyAverage, "meta atingida")}</strong>
+            <strong className="text-theme-1">{forecastLabel(primaryGoal.missing, data.monthlyAverage, "meta atingida")}</strong>
           </div>
         </>
       ) : (

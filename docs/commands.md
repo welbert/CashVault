@@ -54,27 +54,28 @@ Schema and rules in `docs/database.md` (`cards` + `invoices` + `invoice_drafts`)
 
 | Command | Signature |
 |---|---|
-| `list_targets` | `(user_id, kind?: "goal"\|"purchase") -> Vec<Target>` — allocation by priority already computed (see below). Order: active items by `(priority, id)`, then completed purchases (oldest `completed_at` first). The allocation always runs over the profile's whole queue (goals + purchases); `kind` only filters the result |
-| `create_target` | `(user_id, kind, name, target_value, icon?: String) -> i64` — goes to the **end** of the queue (`MAX(priority) + 1`); `icon` empty/omitted → NULL, over 16 chars → error |
-| `update_target` | `(id, name, target_value, icon?) -> ()` — doesn't touch the priority |
-| `delete_target` | `(id) -> ()` — leaves a gap in `priority` (harmless, only the order matters) |
+| `list_targets` | `(user_id, kind?: "goal"\|"purchase") -> Vec<Target>` — each item already compared with the **whole** saldo (see below). Order: active items by `id` (creation order), then completed purchases (oldest `completed_at` first); `kind` only filters the result |
+| `get_targets_overview` | `(user_id) -> TargetsOverview` — totals of the "Todos os objetivos juntos" line (see below) |
+| `create_target` | `(user_id, kind, name, target_value, icon?: String) -> i64` — `icon` empty/omitted → NULL, over 16 chars → error. Doesn't write `priority` (column unused, stays at its DEFAULT 0) |
+| `update_target` | `(id, name, target_value, icon?) -> ()` |
+| `delete_target` | `(id) -> ()` |
 | `set_primary_target` | `(id) -> ()` — clears `is_primary` for every other target of the same `(user_id, kind)`, then sets it on `id` (one transaction); this is what the Dashboard's "Meta/Compra principal" cards show. Rejects a completed purchase |
-| `set_target_completed` | `(id, completed: bool) -> ()` — purchases only ("✓ Compra concluída" / "Reabrir compra"). Completing sets `completed_at = datetime('now')` and `is_primary = 0` and **creates no transaction**; reopening clears `completed_at` and moves the purchase to the **end** of the queue. No-op if already in the requested state |
-| `reorder_targets` | `(user_id, ordered_ids: Vec<i64>) -> ()` — `ordered_ids` must be exactly the profile's active targets (goals + non-completed purchases), no duplicates/missing/foreign ids (`"A lista de prioridades está desatualizada — recarregue a página."`); writes `priority = 1..N` in that order in one transaction. Completed purchases keep their value |
+| `set_target_completed` | `(id, completed: bool) -> ()` — purchases only ("✓ Compra concluída" / "Reabrir compra"). Completing sets `completed_at = datetime('now')` and `is_primary = 0` and **creates no transaction**; reopening only clears `completed_at` (the purchase goes back to its creation-order position). No-op if already in the requested state |
 
-**Allocation by priority** (`allocate`, pure and unit-tested, in integer cents): `saldo = db::current_saldo`; walk the active items in queue order with `available = max(saldo, 0)`: `allocated = clamp(available, 0, target_value)`, `available -= allocated`. A covered item (reached goal) keeps holding its full value — only the excess flows down. Per item:
+**Per-item calculation** (`coverage`, pure and unit-tested, in integer cents so float residue never shows as "falta R$ 0,00"): `saldo = db::current_saldo` (whole accumulated balance, no reset per year/month). **Each active item is compared alone with the whole saldo** — the saldo is not split between items, so the same money can show up as covering several items at once (that's what the "Todos os objetivos juntos" line is for). Per item:
 
 | `Target` field | Meaning |
 |---|---|
-| `allocated` | part of the saldo reserved for the item |
-| `pct` | `allocated / target_value` × 100 (0..100); completed purchase = 100 |
-| `missing` | `target_value − allocated` (≥ 0) — the "− falta" badge |
-| `surplus` | only on the **last** active item: what's left of the saldo after covering the whole queue (0 everywhere else, and 0 while anything is missing) — the "+ sobra" badge. Not shown on other items on purpose: their "excess" is already reserved for the items behind them |
-| `remaining` | `surplus` if nothing is missing, else `−missing` (kept for compatibility) |
-| `cumulative_needed` | sum of `target_value` of the active items up to and including this one − saldo. ≤ 0 ⇔ the item is fully covered. Input of the sequential forecast (`src/lib/forecast.ts`): future lucro covers the queue in order, so an item's date also waits for everything in front of it |
-| `priority`, `icon`, `completed_at` | raw columns |
+| `current_saldo` | the profile's whole saldo (same for every item) |
+| `covered` | `clamp(saldo, 0, target_value)` |
+| `pct` | `covered / target_value` × 100 (0..100); completed purchase = 100 |
+| `missing` | `max(target_value − saldo, 0)` — the "− falta" badge and the input of the item's **independent** forecast (`src/lib/forecast.ts`) |
+| `surplus` | `max(saldo − target_value, 0)` — the "+ sobra" badge |
+| `icon`, `completed_at` | raw columns |
 
-Completed purchases are outside the queue: `allocated = missing = surplus = remaining = cumulative_needed = 0`, `pct = 100`, `is_primary = false`.
+Completed purchases: `covered = missing = surplus = 0`, `pct = 100`, `is_primary = false`.
+
+**Overview** (`overview`, pure and unit-tested, integer cents) — `TargetsOverview { count, total_value, saldo, pct, missing, surplus }`: `total_value` = sum of `target_value` of the active items (goals + non-completed purchases; completed purchases are excluded), then the same calculation as a single item against the same saldo: `pct = clamp(saldo, 0, total) / total` × 100 (0 with no items), `missing = max(total − saldo, 0)`, `surplus = max(saldo − total, 0)`. `count` = number of active items (the page hides the line when 0). The forecast for the whole set is computed in the frontend (`forecastLabel(overview.missing, …)`).
 
 ## Tags (`commands/tags.rs`)
 

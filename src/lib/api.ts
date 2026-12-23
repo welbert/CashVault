@@ -134,9 +134,8 @@ export type BillStatus = {
 export type TargetKind = "goal" | "purchase";
 
 /**
- * Meta/compra com a alocação por prioridade já calculada no backend (`commands/targets.rs`):
- * metas e compras dividem o saldo numa fila única; cada item ativo recebe o que sobrou
- * dos da frente, até o seu valor.
+ * Meta/compra já comparada com o saldo **inteiro** no backend (`commands/targets.rs`):
+ * cada item é medido sozinho contra o caixa todo (o saldo não é dividido entre eles).
  */
 export type Target = {
   id: number;
@@ -146,25 +145,33 @@ export type Target = {
   /** null = ícone padrão do tipo (`defaultTargetIcon`). */
   icon: string | null;
   targetValue: number;
-  /** Saldo total atual do perfil (a base que a fila divide). */
+  /** Saldo total atual do perfil (a base de todos os itens). */
   currentSaldo: number;
-  /** Posição na fila (menor = antes); não é contígua. */
-  priority: number;
-  /** Parte do saldo reservada para este item (0..targetValue). */
-  allocated: number;
-  /** allocated / targetValue em % (0..100); compra concluída = 100. */
+  /** Parte do valor que o saldo cobre: clamp(saldo, 0, targetValue). */
+  covered: number;
+  /** covered / targetValue em % (0..100); compra concluída = 100. */
   pct: number;
-  /** targetValue − allocated (≥ 0). */
+  /** max(targetValue − saldo, 0) — "− falta" e base da previsão do item. */
   missing: number;
-  /** Sobra do saldo depois da fila inteira — só no último item ativo, 0 nos demais. */
+  /** max(saldo − targetValue, 0) — "+ sobra". */
   surplus: number;
-  /** surplus se nada falta, senão −missing. */
-  remaining: number;
-  /** Soma dos itens ativos até este (inclusive) − saldo; ≤ 0 = coberto. Base da previsão. */
-  cumulativeNeeded: number;
   isPrimary: boolean;
-  /** Compra concluída (fora da fila); null = ativa. Metas nunca são concluídas. */
+  /** Compra concluída (fora dos totais e da principal); null = ativa. Metas nunca são concluídas. */
   completedAt: string | null;
+};
+
+/** Linha "Todos os objetivos juntos": itens ativos somados contra o saldo inteiro. */
+export type TargetsOverview = {
+  /** Quantos itens ativos (metas + compras não concluídas) entraram na soma. */
+  count: number;
+  totalValue: number;
+  saldo: number;
+  /** 0..100; 0 sem itens. */
+  pct: number;
+  /** max(totalValue − saldo, 0). */
+  missing: number;
+  /** max(saldo − totalValue, 0). */
+  surplus: number;
 };
 
 export type MonthSummary = {
@@ -351,10 +358,9 @@ export const api = {
     update: (params: { id: number; name: string; targetValue: number; icon: string | null }) => call<void>("update_target", params),
     delete: (id: number) => call<void>("delete_target", { id }),
     setPrimary: (id: number) => call<void>("set_primary_target", { id }),
-    /** Concluir só marca (não cria lançamento) e tira da fila/da principal; reabrir volta pro fim da fila. */
+    /** Concluir só marca (não cria lançamento) e tira dos totais/da principal; reabrir só desfaz. */
     setCompleted: (id: number, completed: boolean) => call<void>("set_target_completed", { id, completed }),
-    /** `orderedIds` = todos os itens ativos (metas + compras não concluídas) do perfil, na nova ordem. */
-    reorder: (userId: number, orderedIds: number[]) => call<void>("reorder_targets", { userId, orderedIds }),
+    overview: (userId: number) => call<TargetsOverview>("get_targets_overview", { userId }),
   },
   tags: {
     list: (userId: number) => call<TagWithUsage[]>("list_tags", { userId }),

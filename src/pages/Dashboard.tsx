@@ -81,8 +81,8 @@ export function Dashboard() {
     api.targets
       .list(profile.id)
       .then((targets) => {
-        // a marcada como principal em Metas & Compras; sem nenhuma, a primeira ativa da fila
-        // de prioridade (compra concluída nunca é principal) — ver `effectivePrimary`.
+        // a marcada como principal em Metas & Compras; sem nenhuma, a ativa cadastrada
+        // primeiro (compra concluída nunca é principal) — ver `effectivePrimary`.
         setPrimaryGoal(effectivePrimary(targets.filter((t) => t.kind === "goal")));
         const purchases = targets.filter((t) => t.kind === "purchase");
         setPrimaryPurchase(effectivePrimary(purchases));

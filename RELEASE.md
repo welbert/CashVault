@@ -2,6 +2,14 @@
 
 ---
 
+# CashVault — v0.5.1
+
+## Features
+- **Feature:** Metas & Compras voltam a comparar **cada meta e cada compra com o caixa inteiro**, como antes da v0.5.0 — **os números mudam de volta**: um item que o saldo cobre aparece 100% mesmo que outro item também esteja usando o mesmo dinheiro, e o "+ sobra"/"− falta" de cada card volta a ser o saldo menos o valor daquele item. A fila de prioridade saiu: não existe mais o botão "Ordenar prioridades" nem as posições #1, #2… nos cards, e a previsão de cada card volta a ser individual (só o que falta para aquele item, pelo lucro médio dos últimos 12 meses fechados). Os cards "Meta principal" e "Compra principal" do Dashboard seguem a mesma conta. Sem nenhuma marcada com ★, a principal volta a ser a primeira cadastrada que ainda está ativa. Compra concluída continua igual (só marca, sai da principal e dos totais; "Reabrir compra" só desfaz).
+- **Feature:** nova linha "Todos os objetivos juntos" em Metas & Compras, logo abaixo do resumo: soma todas as metas e compras em aberto (compras concluídas ficam de fora) e compara com o caixa — ex.: "R$ 32.382,02 em caixa de R$ 55.010,00 (58%)" e "faltam R$ 22.627,98", ou "✓ o caixa cobre todos os objetivos" com a sobra —, com barra de progresso e a previsão de quando o caixa cobre tudo ao mesmo tempo. Passe o mouse para ver a explicação: cada card compara o item sozinho com o caixa todo, e esta linha mostra se tudo cabe ao mesmo tempo.
+
+---
+
 # CashVault — v0.5.0
 
 ## Features

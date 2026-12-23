@@ -69,7 +69,7 @@ pub fn run() {
             commands::targets::delete_target,
             commands::targets::set_primary_target,
             commands::targets::set_target_completed,
-            commands::targets::reorder_targets,
+            commands::targets::get_targets_overview,
             commands::tags::list_tags,
             commands::tags::create_tag,
             commands::tags::update_tag,

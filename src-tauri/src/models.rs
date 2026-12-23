@@ -174,28 +174,36 @@ pub struct Target {
     /// Emoji escolhido; `None` = ícone padrão do tipo (🎯 meta / 🛒 compra, no frontend).
     pub icon: Option<String>,
     pub target_value: f64,
-    /// Saldo total atual do perfil (`db::current_saldo`) — a base que a fila divide.
+    /// Saldo total atual do perfil (`db::current_saldo`) — cada item é comparado com ele inteiro.
     pub current_saldo: f64,
-    /// Posição na fila única de metas + compras do perfil (menor = antes). Não é
-    /// contígua (exclusões deixam buracos); só a ordem importa.
-    pub priority: i64,
-    /// Parte do saldo reservada para este item pela fila (0..=target_value).
-    pub allocated: f64,
-    /// `allocated / target_value` em % (0..100). Compra concluída = 100.
+    /// Parte do valor que o saldo cobre: `clamp(saldo, 0, target_value)`. Compra concluída = 0.
+    pub covered: f64,
+    /// `covered / target_value` em % (0..100). Compra concluída = 100.
     pub pct: f64,
-    /// Quanto falta para o item ficar 100% coberto: `target_value − allocated` (≥ 0).
+    /// Quanto falta: `max(target_value − saldo, 0)` — o "− falta" e a base da previsão do item.
     pub missing: f64,
-    /// Sobra do saldo depois de cobrir a fila inteira — só no último item ativo
-    /// (0 nos demais e quando algo da fila ainda falta).
+    /// Quanto sobra: `max(saldo − target_value, 0)` — o "+ sobra".
     pub surplus: f64,
-    /// `surplus` se nada falta, senão `−missing` (compatibilidade: + sobra / − falta).
-    pub remaining: f64,
-    /// Soma dos valores dos itens ativos até este (inclusive) menos o saldo: quanto
-    /// ainda precisa entrar de lucro para chegar neste item. ≤ 0 = coberto. Base da previsão.
-    pub cumulative_needed: f64,
     pub is_primary: bool,
-    /// Compra marcada como concluída (`datetime('now')`, UTC); fica fora da fila.
+    /// Compra marcada como concluída (`datetime('now')`, UTC); fica fora da linha de totais e da principal.
     pub completed_at: Option<String>,
+}
+
+/// Linha "Todos os objetivos juntos" de Metas & Compras: soma dos itens ativos (metas +
+/// compras não concluídas) contra o saldo inteiro (`get_targets_overview`).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetsOverview {
+    /// Quantos itens ativos entraram na soma.
+    pub count: i64,
+    pub total_value: f64,
+    pub saldo: f64,
+    /// `clamp(saldo, 0, total_value) / total_value` em % (0 sem itens).
+    pub pct: f64,
+    /// `max(total_value − saldo, 0)`.
+    pub missing: f64,
+    /// `max(saldo − total_value, 0)`.
+    pub surplus: f64,
 }
 
 #[derive(Serialize)]
