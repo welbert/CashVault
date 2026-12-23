@@ -2,15 +2,15 @@ import { ArcElement, Chart as ChartJS, Tooltip } from "chart.js";
 import { Doughnut } from "react-chartjs-2";
 import { TagAmount } from "../../lib/api";
 import { fmt } from "../../lib/format";
+import { CHART_NEUTRAL_HEX, tagColorStyle } from "../../lib/tagColors";
+import { themeColor } from "../../theme";
 
 ChartJS.register(ArcElement, Tooltip);
 
-const PALETTE = ["#c9a3ff", "#ff7a9e", "#7ee3c0", "#ffcf7a", "#7ab8ff"];
-const NEUTRAL = "rgba(255,255,255,0.18)";
-
-function colorFor(label: string, index: number) {
-  if (label === "Outros" || label === "Sem tag") return NEUTRAL;
-  return PALETTE[index % PALETTE.length];
+/** Cor da tag (lib/tagColors.ts); "Sem tag" e "Outros" (sem cor própria) ficam em cinza. */
+function colorFor(d: TagAmount) {
+  if (d.color == null) return d.label === "Sem tag" ? CHART_NEUTRAL_HEX.semTag : CHART_NEUTRAL_HEX.outros;
+  return tagColorStyle(d.color).chartHex;
 }
 
 // Espaço no centro do donut é curto (~70px úteis) — valores grandes viram
@@ -21,13 +21,30 @@ function fmtCompact(n: number): string {
   return fmt(n);
 }
 
-export function TagPieChart({ data }: { data: TagAmount[] }) {
+type Props = {
+  data: TagAmount[];
+  /** Total do centro; padrão = soma das fatias (lançamento com N tags conta em cada uma). */
+  total?: number;
+  emptyText?: string;
+  /** Modo clicável (Movimentações): fatia/legenda alternam a seleção daquele índice. */
+  onToggle?: (index: number) => void;
+  /** Com alguma selecionada, as demais ficam apagadas. */
+  isSelected?: (index: number) => boolean;
+};
+
+export function TagPieChart({ data, total: totalProp, emptyText = "Nenhum lançamento no período.", onToggle, isSelected }: Props) {
   if (data.length === 0) {
-    return <div className="flex h-[190px] items-center justify-center text-center text-sm text-theme-4">Nenhum lançamento no período.</div>;
+    return <div className="flex h-[190px] items-center justify-center text-center text-sm text-theme-4">{emptyText}</div>;
   }
 
-  const total = data.reduce((sum, d) => sum + d.total, 0);
-  const colors = data.map((d, i) => colorFor(d.label, i));
+  const sliceSum = data.reduce((sum, d) => sum + d.total, 0);
+  const total = totalProp ?? sliceSum;
+  const anySelected = !!isSelected && data.some((_, i) => isSelected(i));
+  const dimmed = (i: number) => anySelected && !isSelected?.(i);
+  // hex de 6 dígitos + "40" = 25% de opacidade (as cores vêm de tagColors.ts, sempre #rrggbb)
+  const colors = data.map((d, i) => (dimmed(i) ? `${colorFor(d)}40` : colorFor(d)));
+  // Fatias da mesma cor (várias tags com a cor padrão) ficam separadas por um traço na cor do card.
+  const separator = themeColor("--theme-surface", "#131316");
 
   return (
     <div>
@@ -35,10 +52,21 @@ export function TagPieChart({ data }: { data: TagAmount[] }) {
         <Doughnut
           data={{
             labels: data.map((d) => d.label),
-            datasets: [{ data: data.map((d) => d.total), backgroundColor: colors, borderWidth: 0 }],
+            datasets: [{ data: data.map((d) => d.total), backgroundColor: colors, borderColor: separator, borderWidth: data.length > 1 ? 2 : 0 }],
           }}
           options={{
             cutout: "62%",
+            onClick: onToggle
+              ? (_evt, elements) => {
+                  if (elements.length > 0) onToggle(elements[0].index);
+                }
+              : undefined,
+            onHover: onToggle
+              ? (evt, elements) => {
+                  const target = evt.native?.target as HTMLElement | undefined;
+                  if (target) target.style.cursor = elements.length > 0 ? "pointer" : "default";
+                }
+              : undefined,
             animation: { duration: 250 },
             plugins: {
               legend: { display: false },
@@ -46,7 +74,7 @@ export function TagPieChart({ data }: { data: TagAmount[] }) {
                 callbacks: {
                   label: (ctx) => {
                     const value = ctx.parsed as number;
-                    const pct = total > 0 ? (value / total) * 100 : 0;
+                    const pct = sliceSum > 0 ? (value / sliceSum) * 100 : 0;
                     return ` ${ctx.label}: ${fmt(value)} (${pct.toFixed(0)}%)`;
                   },
                 },
@@ -60,15 +88,39 @@ export function TagPieChart({ data }: { data: TagAmount[] }) {
         </div>
       </div>
       <div className="mt-4 flex flex-col gap-1.5">
-        {data.map((d, i) => (
-          <div key={d.label} className="flex items-center justify-between text-xs">
-            <span className="flex items-center gap-1.5 text-theme-3">
-              <i className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: colors[i] }} />
-              {d.label}
-            </span>
-            <span className="font-mono font-semibold text-theme-1">{fmt(d.total)}</span>
-          </div>
-        ))}
+        {data.map((d, i) =>
+          onToggle ? (
+            <button
+              key={`${i}-${d.label}`}
+              type="button"
+              onClick={() => onToggle(i)}
+              aria-pressed={!!isSelected?.(i)}
+              title={isSelected?.(i) ? "Tirar do filtro" : "Filtrar a lista por esta tag"}
+              className={`-mx-2 flex items-center justify-between gap-2 rounded-lg px-2 py-1 text-left text-xs transition-colors hover:bg-theme-hover ${
+                isSelected?.(i) ? "bg-theme-hover" : ""
+              } ${dimmed(i) ? "opacity-60" : ""}`}
+            >
+              <span className="flex min-w-0 items-center gap-1.5 text-theme-3">
+                <i className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: colorFor(d) }} />
+                {d.icon && <span aria-hidden="true">{d.icon}</span>}
+                <span className="truncate">{d.label}</span>
+              </span>
+              <span className="flex shrink-0 items-baseline gap-1.5">
+                <span className="font-mono font-semibold text-theme-1">{fmt(d.total)}</span>
+                <span className="w-8 text-right font-mono text-[10px] text-theme-4">{sliceSum > 0 ? Math.round((d.total / sliceSum) * 100) : 0}%</span>
+              </span>
+            </button>
+          ) : (
+            <div key={`${i}-${d.label}`} className="flex items-center justify-between text-xs">
+              <span className="flex items-center gap-1.5 text-theme-3">
+                <i className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: colors[i] }} />
+                {d.icon && <span aria-hidden="true">{d.icon}</span>}
+                {d.label}
+              </span>
+              <span className="font-mono font-semibold text-theme-1">{fmt(d.total)}</span>
+            </div>
+          ),
+        )}
       </div>
     </div>
   );

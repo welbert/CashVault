@@ -17,10 +17,10 @@ const chipClass = (active: boolean) =>
   }`;
 
 /**
- * Variante do TagPicker usada só pra atribuir tags a uma movimentação: mostra
- * um número limitado de chips (as mais usadas), e um "+" que abre busca entre
- * as demais tags ou cria uma nova na hora. O TagPicker original continua
- * intocado pro filtro de Movimentações, que precisa listar todas.
+ * Seletor de tags pra atribuir a uma movimentação/item de fatura: mostra um
+ * número limitado de chips (as mais usadas), e um "+" que abre busca entre as
+ * demais tags ou cria uma nova na hora. O filtro de Movimentações usa outro
+ * componente (`TagFilterPopover`), que lista todas.
  */
 export function TagAssignPicker({ tags, selected, onToggle, onCreate, limit = 8 }: Props) {
   const [searching, setSearching] = useState(false);
@@ -60,6 +60,7 @@ export function TagAssignPicker({ tags, selected, onToggle, onCreate, limit = 8 
       <div className="flex flex-wrap items-center gap-1.5">
         {visible.map((tag) => (
           <button key={tag.id} type="button" onClick={() => onToggle(tag.id)} className={chipClass(selected.includes(tag.id))}>
+            {tag.icon && <span aria-hidden="true">{tag.icon} </span>}
             {tag.name}
           </button>
         ))}
@@ -90,6 +91,7 @@ export function TagAssignPicker({ tags, selected, onToggle, onCreate, limit = 8 
           <div className="flex flex-wrap gap-1.5">
             {matches.map((tag) => (
               <button key={tag.id} type="button" onClick={() => onToggle(tag.id)} className={chipClass(selected.includes(tag.id))}>
+                {tag.icon && <span aria-hidden="true">{tag.icon} </span>}
                 {tag.name}
               </button>
             ))}

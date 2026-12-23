@@ -18,6 +18,14 @@ See [docs/versioning.md](docs/versioning.md) for semver rules.
 
 **Every R$ value input uses the `MoneyInput` component** (`src/components/MoneyInput.tsx`) — never a raw `<input type="number">`. It already implements the "digit enters from the right" mask (1 → R$0.01) used throughout the app. See `docs/frontend.md`.
 
+## Date rule (calendar dates vs timestamps)
+
+Two kinds of dates live in the database, and they must never be mixed:
+- **Calendar dates** (`transactions.date`, `invoices.date`, due dates…) are plain local `YYYY-MM-DD` with no time zone — the day the user picked. In the frontend, "today" and any calendar date come from `localIsoDate()` (`src/lib/format.ts`); **never** `toISOString()`, which is UTC and flips to tomorrow after 21h in Brazil. In Rust, use `chrono::Local`.
+- **Timestamps** (`created_at`/`updated_at`/`completed_at`, `datetime('now')`) are SQLite UTC. Keep them UTC in the database; to show one on screen, always go through `fmtSqliteUtc()` (`src/lib/format.ts`).
+
+Don't hardcode `-3`: rely on the machine's local time zone.
+
 ## Theme rule (tokens)
 
 Never hardcode a Tailwind background/text/border color (`bg-slate-*`, `text-gray-*`...) — always use the `bg-theme-*` / `text-theme-*` / `border-theme-border` tokens defined in `src/index.css`. `rose`/`emerald`/`amber` are semantic accent colors and stay fixed regardless of theme; `violet` is the app's brand accent and **does** vary per theme (`src/index.css` redefines `--color-violet-300/400/500/700` per `[data-theme]`) — component code still just uses plain `violet-*` classes, never a hardcoded hex. Every clickable element also needs a `hover:` state — see the two established patterns in `docs/frontend.md`.
@@ -73,7 +81,7 @@ CashVault/
 │   ├── hooks/                   # useActiveProfile, useDashboard
 │   └── lib/
 │       ├── api.ts               # only place that calls invoke() — types mirror the Rust structs
-│       └── format.ts            # fmt() currency, fmtDate(), fmtPct()
+│       └── format.ts            # fmt() currency, fmtDate(), fmtPct(), localIsoDate() (local "today", never toISOString)
 ├── src-tauri/
 │   ├── src/
 │   │   ├── lib.rs               # AppState, setup, command registration
@@ -102,12 +110,12 @@ CashVault/
 - **Right-click** → context menu disabled globally
 - **Multi-profile** → active profile is remembered across restarts (`config.last_active_user_id`); switching profiles lives in Settings
 - **Installments** → generated as N real monthly entries at creation time (not a single record); editing/deleting can target one installment or the whole group
-- **Goals/future purchases** → progress is always vs the profile's total accumulated balance, never resets per year
-- **Primary goal/purchase** → which one the Dashboard shows is chosen manually (★ in Metas & Compras, `targets.is_primary`), falling back to the first-created one of that kind if none is marked
+- **Goals/future purchases** → one priority queue per profile (goals + purchases, `targets.priority`, reordered in "Ordenar prioridades"): the total accumulated balance (never resets per year) is split in queue order — #1 gets up to its value, the rest flows to #2, etc. (`allocate` in `commands/targets.rs`). Forecast is sequential (`cumulative_needed`). Completed purchases (`completed_at`, "only mark", no transaction) are out of the queue; reopening goes to the end. See `docs/commands.md`
+- **Primary goal/purchase** → which one the Dashboard shows is chosen manually (★ in Metas & Compras, `targets.is_primary`), falling back to the first active one of that kind in queue order if none is marked (`effectivePrimary`, `src/lib/targets.ts`); a completed purchase is never primary
 - **Dashboard** → cards are customizable (drag/resize/add/remove, per-profile `dashboard_layout` table); see `docs/frontend.md`'s "Dashboard customizável" section before touching `dashboard-cards/`
 - **Tags** → many-to-many with transactions; filter matches any of the selected tags (OR)
 - **Bills** → there's no standalone "paid" field — status is always derived from whether a transaction linked to that period exists; deleting a bill never deletes already-recorded transactions
-- **CSV export** → always respects the filter (year/month) selected on the Transactions screen
+- **CSV export** → always respects the period selected on the Transactions screen (current month, rolling 30/60/180/360 days, chosen month or whole year — all sent as a `start_date`/`end_date` range); tab/search/tag filters only affect the on-screen list
 - **Logger** → use `logger.*` (`src/logger.ts`) instead of `console.*` directly; writes to a file, accessible via Settings → Diagnostics → Open logs folder
 
 ## Adding features

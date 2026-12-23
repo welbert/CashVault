@@ -69,21 +69,33 @@ Invoice items can't be edited/deleted on their own: `update_transaction`/`delete
 | `name` | TEXT | |
 | `target_value` | REAL | |
 | `is_primary` | INTEGER NOT NULL DEFAULT 0 | which one the Dashboard's "Meta/Compra principal" card shows |
+| `priority` | INTEGER NOT NULL DEFAULT 0 | position in the profile's **single** priority queue (goals and purchases together); smaller = first. Not contiguous (deletes leave gaps), ties broken by `id` |
+| `icon` | TEXT NULL | emoji; NULL → the frontend shows 🎯 (goal) / 🛒 (purchase) |
+| `completed_at` | TEXT NULL | purchases only: set by "✓ Compra concluída" (`datetime('now')`, UTC), NULL = active |
 
-Goals (`goal`) and future purchases (`purchase`) live in the **same table** with a discriminator — mechanically they're identical (name + target value + progress vs. the profile's total accumulated balance, with no reset per year/month). `list_targets` already returns `pct`/`remaining` computed from the current balance (`db::current_saldo`).
+Goals (`goal`) and future purchases (`purchase`) live in the **same table** with a discriminator. Progress is **no longer** "the whole balance vs each target": the profile's total balance (`db::current_saldo`, no reset per year/month) is split along the priority queue — item #1 gets up to its value, the rest flows to #2, and so on (a reached goal keeps holding its value; only the excess moves on). `list_targets` returns `allocated`/`pct`/`missing`/`surplus`/`cumulative_needed` already computed — exact semantics in `docs/commands.md`. New targets go to the end of the queue; reordering is `reorder_targets`.
 
-At most one `is_primary = 1` row per `(user_id, kind)`, enforced by the partial unique index `idx_targets_primary`. `set_primary_target` clears the flag for every other target of the same profile+kind before setting it on the chosen one (single transaction). Set from the ★ button in `TargetList` (Metas & Compras); the Dashboard falls back to the first-created target of that kind (`ORDER BY id`) when none is flagged — same as the original (pre-flag) behavior.
+**Completed purchases** (`completed_at` set) are skipped by the queue (they keep their `priority` value but it's ignored) and can't be primary. Completing does not create any transaction (the user records the actual expense in Movimentações, if they want). Reopening puts the purchase back at the **end** of the queue (`MAX(priority) + 1`) — deterministic, and avoids colliding with priorities rewritten by a reorder done while it was completed.
+
+**Migration** (`migrate_target_priority`): idempotent `ALTER TABLE` for `icon`/`completed_at`/`priority`. The initial numbering of the queue (`priority = 1..N` per profile in `id` order, i.e. creation order, goals and purchases mixed) runs **only when the `priority` ALTER succeeds** — i.e. once, on the start that creates the column; on every later start the ALTER fails ("duplicate column") and the user's order is never rewritten.
+
+At most one `is_primary = 1` row per `(user_id, kind)`, enforced by the partial unique index `idx_targets_primary`. `set_primary_target` clears the flag for every other target of the same profile+kind before setting it on the chosen one (single transaction); it rejects a completed purchase, and completing the primary purchase clears its flag. Set from the ★ button in `TargetList` (Metas & Compras); when none is flagged, the Dashboard (and the ★ shown in the list) fall back to the **first active item of that kind in queue order** (`effectivePrimary` in `src/lib/targets.ts`) — completed purchases are never chosen.
 
 ### `tags` + `transaction_tags` — tags (many-to-many)
 ```
-tags(id, user_id → users CASCADE, name, created_at)         -- unique (user_id, name)
+tags(id, user_id → users CASCADE, name, icon NULL, color NOT NULL DEFAULT 'violet', created_at)
+                                                             -- unique (user_id, name)
 transaction_tags(transaction_id → transactions CASCADE,
                   tag_id → tags CASCADE,
                   PRIMARY KEY (transaction_id, tag_id))
 ```
 Every tag disappears along with the profile or the transaction (cascade on both sides). `list_tags` returns `usage_count` (join with `transaction_tags`) used to warn before deleting a tag in use. Tag filtering in `list_transactions` matches **any** of the selected tags (OR), not all of them.
 
-New profiles are born with 8 default tags (`db::DEFAULT_TAGS`, seeded in `create_user`): Lazer, Viagem, Alimentação, Transporte, Saúde, Moradia, Assinaturas, Educação.
+New profiles are born with 8 default tags (`db::DEFAULT_TAGS`, seeded in `create_user`): Lazer, Viagem, Alimentação, Transporte, Saúde, Moradia, Assinaturas, Educação — each with its own icon and color.
+
+`icon` is an optional emoji (NULL → the frontend shows 🏷️). `color` is a **palette key**, never a hex: one of `db::TAG_COLORS` (`violet, rose, amber, emerald, sky, pink, teal, orange`), validated in `commands/tags.rs`; `src/lib/tagColors.ts` maps the key to Tailwind classes and to the chart hex. Both columns were added by `migrate_tag_appearance` (idempotent `ALTER TABLE`) — tags that existed before get `icon = NULL` and `color = 'violet'`. Then `migrate_tag_colors_spread` runs **once** (flag `config.tag_colors_spread_v1`, same pattern as `dashboard_size_scheme_v2`): per profile, every tag still untouched (`icon IS NULL` and the default color) gets the palette keys round-robin in name order (case-insensitive), so migrated tags aren't all purple. Customized tags (with an icon or another color) are never touched; the seeded default tags have icons, so they never qualify; and since it runs once, a tag later created by the quick-create (no icon, default color) stays as created.
+
+Name uniqueness: the unique index `idx_tags_user_name` is case-sensitive (unchanged since the first schema). `create_tag`/`update_tag` additionally reject a name equal to another tag of the same profile **ignoring case** (compared with Rust's Unicode `to_lowercase`, since SQLite's `lower()` only folds ASCII). The check is skipped when an edit keeps the exact current name, so a legacy pair like "Lazer"/"lazer" can still change icon/color.
 
 ### `bills` — recurring bills
 | Column | Type | Notes |

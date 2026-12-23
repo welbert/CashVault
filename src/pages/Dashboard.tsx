@@ -11,13 +11,11 @@ import { useToast } from "../context/ToastContext";
 import { useActiveProfile } from "../hooks/useActiveProfile";
 import { useDashboard } from "../hooks/useDashboard";
 import { api, BillStatus, Target, TagWithUsage, Transaction, TransactionKind, YieldLaunch, YieldMonthStatus, YieldStatus } from "../lib/api";
-import { fmt } from "../lib/format";
+import { fmt, localIsoDate } from "../lib/format";
+import { DEFAULT_TAG_COLOR } from "../lib/tagColors";
+import { effectivePrimary, isCompleted } from "../lib/targets";
 import { logger } from "../logger";
 import { MONTH_NAMES } from "../strings";
-
-function todayIso() {
-  return new Date().toISOString().slice(0, 10);
-}
 
 export function Dashboard() {
   const { profile } = useActiveProfile();
@@ -31,6 +29,7 @@ export function Dashboard() {
   const [monthTxns, setMonthTxns] = useState<Transaction[]>([]);
   const [primaryGoal, setPrimaryGoal] = useState<Target | null>(null);
   const [primaryPurchase, setPrimaryPurchase] = useState<Target | null>(null);
+  const [allPurchasesCompleted, setAllPurchasesCompleted] = useState(false);
   const [modal, setModal] = useState<{ kind: TransactionKind; editing: Transaction | null } | null>(null);
   const [viewGroupId, setViewGroupId] = useState<number | null>(null);
   const [viewInvoiceId, setViewInvoiceId] = useState<number | null>(null);
@@ -79,11 +78,15 @@ export function Dashboard() {
 
   useEffect(() => {
     if (!profile) return;
-    Promise.all([api.targets.list(profile.id, "goal"), api.targets.list(profile.id, "purchase")])
-      .then(([goals, purchases]) => {
-        // usa a marcada como principal em Metas & Compras; sem nenhuma marcada, cai pra primeira cadastrada.
-        setPrimaryGoal(goals.find((g) => g.isPrimary) ?? goals[0] ?? null);
-        setPrimaryPurchase(purchases.find((p) => p.isPrimary) ?? purchases[0] ?? null);
+    api.targets
+      .list(profile.id)
+      .then((targets) => {
+        // a marcada como principal em Metas & Compras; sem nenhuma, a primeira ativa da fila
+        // de prioridade (compra concluída nunca é principal) — ver `effectivePrimary`.
+        setPrimaryGoal(effectivePrimary(targets.filter((t) => t.kind === "goal")));
+        const purchases = targets.filter((t) => t.kind === "purchase");
+        setPrimaryPurchase(effectivePrimary(purchases));
+        setAllPurchasesCompleted(purchases.length > 0 && purchases.every(isCompleted));
       })
       .catch((err) => logger.error("falha ao carregar metas/compras futuras", err));
   }, [profile, data]);
@@ -126,7 +129,7 @@ export function Dashboard() {
     await reload();
   }
 
-  async function handleUpdate(input: { name: string; date: string; amount: number; tagIds: number[] }) {
+  async function handleUpdate(input: { kind: TransactionKind; name: string; date: string; amount: number; tagIds: number[] }) {
     if (!modal?.editing) return;
     await api.transactions.update({ id: modal.editing.id, ...input });
     await reload();
@@ -142,7 +145,7 @@ export function Dashboard() {
     const id = await api.tags.create(profile.id, name);
     const tags = await api.tags.list(profile.id);
     setAvailableTags(tags);
-    return { id, name, usageCount: 0 };
+    return { id, name, icon: null, color: DEFAULT_TAG_COLOR, usageCount: 0 };
   }
 
   function handleDelete(t: Transaction) {
@@ -230,8 +233,8 @@ export function Dashboard() {
     }
   }
 
-  const missingForGoal = primaryGoal ? Math.max(0, -primaryGoal.remaining) : 0;
-  const missingForPurchase = primaryPurchase ? Math.max(0, -primaryPurchase.remaining) : 0;
+  const missingForGoal = primaryGoal?.missing ?? 0;
+  const missingForPurchase = primaryPurchase?.missing ?? 0;
   const pendingBills = bills.filter((b) => !b.paid && (b.frequency === "monthly" || month >= (b.dueMonth ?? 1)));
   const previstas = pendingBills.reduce((sum, b) => sum + b.estimatedValue, 0);
 
@@ -275,6 +278,7 @@ export function Dashboard() {
           previstas,
           primaryGoal,
           primaryPurchase,
+          allPurchasesCompleted,
           missingForGoal,
           missingForPurchase,
           onNewIncome: () => setModal({ kind: "in", editing: null }),
@@ -310,7 +314,7 @@ export function Dashboard() {
         kind={modal?.kind ?? "in"}
         editing={modal?.editing ?? null}
         profileId={profile.id}
-        defaultDate={todayIso()}
+        defaultDate={localIsoDate()}
         availableTags={availableTags}
         onClose={() => setModal(null)}
         onCreate={handleCreate}

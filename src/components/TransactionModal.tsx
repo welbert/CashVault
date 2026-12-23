@@ -2,6 +2,7 @@ import { FormEvent, useEffect, useRef, useState } from "react";
 import { useEscapeClose } from "../hooks/useEscapeClose";
 import { TagWithUsage, Transaction, TransactionKind } from "../lib/api";
 import { fmt } from "../lib/format";
+import { typeLockReason } from "../lib/period";
 import { ConfirmModal } from "./ConfirmModal";
 import { InvoiceCreatePanel } from "./InvoiceCreatePanel";
 import { MoneyInput } from "./MoneyInput";
@@ -24,11 +25,16 @@ type Props = {
     installmentCount: number;
     tagIds: number[];
   }) => Promise<void>;
-  onUpdate: (data: { name: string; date: string; amount: number; tagIds: number[] }) => Promise<void>;
+  /** `kind` é o tipo escolhido no seletor Entrada/Saída da edição (igual ao original se não foi trocado). */
+  onUpdate: (data: { kind: TransactionKind; name: string; date: string; amount: number; tagIds: number[] }) => Promise<void>;
   onRenameGroup: (groupId: number, name: string) => Promise<void>;
   onCreateTag: (name: string) => Promise<TagWithUsage>;
   /** Chamado depois de registrar uma fatura pelo modo "Fatura" (recarregar a tela). */
   onInvoiceSaved: () => Promise<void>;
+  /** Botão "Excluir" na edição (Movimentações): o pai fecha este modal e abre a confirmação. */
+  onDelete?: (t: Transaction) => void;
+  /** Link "Ver parcelas" na edição de uma parcela. */
+  onViewGroup?: (t: Transaction) => void;
 };
 
 type ExpenseMode = "simples" | "fatura";
@@ -47,6 +53,8 @@ export function TransactionModal({
   onRenameGroup,
   onCreateTag,
   onInvoiceSaved,
+  onDelete,
+  onViewGroup,
 }: Props) {
   const [name, setName] = useState("");
   const [date, setDate] = useState(defaultDate);
@@ -55,6 +63,8 @@ export function TransactionModal({
   const [installments, setInstallments] = useState("2");
   const [renameWholeGroup, setRenameWholeGroup] = useState(true);
   const [tagIds, setTagIds] = useState<number[]>([]);
+  // Tipo na edição (seletor Entrada/Saída); em "Nova entrada/saída" vale sempre `kind`.
+  const [editKind, setEditKind] = useState<TransactionKind>(kind);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [confirmingClose, setConfirmingClose] = useState(false);
@@ -69,7 +79,15 @@ export function TransactionModal({
 
   const isEditingInstallment = !!editing?.installmentCount;
 
-  const initialRef = useRef({ name: "", date: defaultDate, amount: 0, payType: "avista" as "avista" | "parcelado", installments: "2", tagIds: [] as number[] });
+  const initialRef = useRef({
+    name: "",
+    date: defaultDate,
+    amount: 0,
+    payType: "avista" as "avista" | "parcelado",
+    installments: "2",
+    tagIds: [] as number[],
+    kind: kind as TransactionKind,
+  });
 
   useEffect(() => {
     if (!open) return;
@@ -80,6 +98,7 @@ export function TransactionModal({
       payType: (editing?.installmentCount ? "parcelado" : "avista") as "avista" | "parcelado",
       installments: editing?.installmentCount ? String(editing.installmentCount) : "2",
       tagIds: editing?.tags.map((t) => t.id) ?? [],
+      kind: (editing?.type ?? kind) as TransactionKind,
     };
     initialRef.current = initial;
     setName(initial.name);
@@ -89,13 +108,14 @@ export function TransactionModal({
     setInstallments(initial.installments);
     setRenameWholeGroup(true);
     setTagIds(initial.tagIds);
+    setEditKind(initial.kind);
     setError(null);
     setConfirmingClose(false);
     setConfirmingDropInvoice(false);
     setMode("simples");
     setInvoiceOpened(false);
     setInvoiceDirty(false);
-  }, [open, editing, defaultDate]);
+  }, [open, editing, defaultDate, kind]);
 
   function toggleTag(id: number) {
     setTagIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -107,6 +127,7 @@ export function TransactionModal({
     amount !== initialRef.current.amount ||
     payType !== initialRef.current.payType ||
     installments !== initialRef.current.installments ||
+    editKind !== initialRef.current.kind ||
     tagIds.length !== initialRef.current.tagIds.length ||
     tagIds.some((id) => !initialRef.current.tagIds.includes(id));
   const dirty = simpleDirty || invoiceDirty;
@@ -123,7 +144,9 @@ export function TransactionModal({
 
   if (!open) return null;
 
-  const isExpense = kind === "out";
+  const effectiveKind = editing ? editKind : kind;
+  const isExpense = effectiveKind === "out";
+  const lockReason = editing ? typeLockReason(editing) : null;
   const canUseInvoice = isExpense && !editing;
   const isInvoice = canUseInvoice && mode === "fatura";
 
@@ -152,7 +175,7 @@ export function TransactionModal({
     setSaving(true);
     try {
       if (editing) {
-        await onUpdate({ name: name.trim(), date, amount, tagIds });
+        await onUpdate({ kind: editKind, name: name.trim(), date, amount, tagIds });
         if (isEditingInstallment && renameWholeGroup && editing.installmentGroupId) {
           await onRenameGroup(editing.installmentGroupId, name.trim());
         }
@@ -173,8 +196,9 @@ export function TransactionModal({
         await onCreate({ name: name.trim(), date, amount, tagIds });
       }
       onClose();
-    } catch {
-      setError("Não foi possível salvar.");
+    } catch (err) {
+      // o backend devolve a mensagem pronta (ex.: troca de tipo bloqueada)
+      setError(typeof err === "string" && err ? err : "Não foi possível salvar.");
     } finally {
       setSaving(false);
     }
@@ -226,6 +250,31 @@ export function TransactionModal({
           </div>
         )}
         <form onSubmit={handleSubmit} className={`flex flex-col gap-4 ${isInvoice ? "hidden" : ""}`}>
+          {editing && (
+            <div className="flex flex-col gap-1.5">
+              <span className="font-mono text-xs uppercase tracking-wide text-theme-3">Tipo</span>
+              <div className="flex gap-2" title={lockReason ?? undefined}>
+                {(["in", "out"] as const).map((k) => (
+                  <button
+                    key={k}
+                    type="button"
+                    disabled={!!lockReason}
+                    onClick={() => setEditKind(k)}
+                    className={`flex-1 rounded-xl border py-2.5 text-sm font-semibold transition-colors disabled:cursor-not-allowed ${
+                      editKind === k
+                        ? k === "out"
+                          ? "border-transparent bg-gradient-to-br from-rose-600 to-rose-400 text-theme-bg"
+                          : "border-transparent bg-gradient-to-br from-violet-700 to-violet-400 text-theme-bg"
+                        : "border-theme-border bg-theme-bg text-theme-3 hover:border-violet-400/50 disabled:opacity-50 disabled:hover:border-theme-border"
+                    }`}
+                  >
+                    {k === "in" ? "Entrada" : "Saída"}
+                  </button>
+                ))}
+              </div>
+              {lockReason && <span className="text-[11px] text-theme-4">{lockReason}</span>}
+            </div>
+          )}
           <label className="flex flex-col gap-1.5">
             <span className="font-mono text-xs uppercase tracking-wide text-theme-3">Nome</span>
             <input
@@ -266,6 +315,15 @@ export function TransactionModal({
               />
               Aplicar este nome a todas as {editing?.installmentCount} parcelas desta compra
             </label>
+          )}
+          {isEditingInstallment && onViewGroup && editing && (
+            <button
+              type="button"
+              onClick={() => onViewGroup(editing)}
+              className="self-start text-xs text-theme-4 underline decoration-dotted hover:text-violet-300"
+            >
+              Ver todas as {editing.installmentCount} parcelas
+            </button>
           )}
 
           {isExpense && !editing && (
@@ -318,15 +376,27 @@ export function TransactionModal({
           )}
 
           {error && <div className="text-sm text-rose-400">{error}</div>}
-          <button
-            type="submit"
-            disabled={saving}
-            className={`mt-1.5 rounded-xl py-3 text-sm font-bold text-theme-bg transition hover:brightness-110 disabled:opacity-60 disabled:hover:brightness-100 ${
-              isExpense ? "bg-gradient-to-br from-rose-600 to-rose-400" : "bg-gradient-to-br from-violet-700 to-violet-400"
-            }`}
-          >
-            {editing ? "Salvar alterações" : isExpense ? "Registrar saída" : "Registrar entrada"}
-          </button>
+          <div className="mt-1.5 flex gap-2">
+            {editing && onDelete && (
+              <button
+                type="button"
+                onClick={() => onDelete(editing)}
+                disabled={saving}
+                className="rounded-xl border border-rose-400/35 px-4 py-3 text-sm font-semibold text-rose-400 transition-colors hover:bg-rose-500/10 disabled:opacity-60"
+              >
+                Excluir
+              </button>
+            )}
+            <button
+              type="submit"
+              disabled={saving}
+              className={`flex-1 rounded-xl py-3 text-sm font-bold text-theme-bg transition hover:brightness-110 disabled:opacity-60 disabled:hover:brightness-100 ${
+                isExpense ? "bg-gradient-to-br from-rose-600 to-rose-400" : "bg-gradient-to-br from-violet-700 to-violet-400"
+              }`}
+            >
+              {editing ? "Salvar alterações" : isExpense ? "Registrar saída" : "Registrar entrada"}
+            </button>
+          </div>
         </form>
       </div>
 

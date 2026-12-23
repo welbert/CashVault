@@ -5,15 +5,11 @@ import { PayBillModal } from "../components/PayBillModal";
 import { useToast } from "../context/ToastContext";
 import { useActiveProfile } from "../hooks/useActiveProfile";
 import { api, BillFrequency, BillStatus } from "../lib/api";
-import { fmt } from "../lib/format";
+import { fmt, localIsoDate } from "../lib/format";
 import { logger } from "../logger";
 import { MONTH_NAMES } from "../strings";
 
 type PendingConfirm = { title: string; message: string; confirmLabel: string; action: () => Promise<void> };
-
-function todayIso() {
-  return new Date().toISOString().slice(0, 10);
-}
 
 export function Contas() {
   const { profile } = useActiveProfile();
@@ -172,7 +168,7 @@ export function Contas() {
       </div>
 
       <BillModal open={!!modal} editing={modal?.editing ?? null} onClose={() => setModal(null)} onSubmit={handleSubmit} />
-      <PayBillModal bill={payingBill} defaultDate={todayIso()} onClose={() => setPayingBill(null)} onSubmit={handlePay} />
+      <PayBillModal bill={payingBill} defaultDate={localIsoDate()} onClose={() => setPayingBill(null)} onSubmit={handlePay} />
       <ConfirmModal
         open={!!confirming}
         title={confirming?.title ?? ""}

@@ -1,17 +1,20 @@
-import { FormEvent, useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ConfirmModal } from "../components/ConfirmModal";
+import { TagFormData, TagIcon, TagModal } from "../components/TagModal";
 import { useToast } from "../context/ToastContext";
 import { useActiveProfile } from "../hooks/useActiveProfile";
 import { api, TagWithUsage } from "../lib/api";
 import { logger } from "../logger";
 
+const plural = (n: number) => `${n} movimentaç${n === 1 ? "ão" : "ões"}`;
+
 export function TagsManager() {
   const { profile } = useActiveProfile();
   const toast = useToast();
   const [tags, setTags] = useState<TagWithUsage[]>([]);
-  const [newTagName, setNewTagName] = useState("");
-  const [editingId, setEditingId] = useState<number | null>(null);
-  const [editingName, setEditingName] = useState("");
+  const [query, setQuery] = useState("");
+  // undefined = janela fechada; null = nova tag; tag = editando
+  const [modalTag, setModalTag] = useState<TagWithUsage | null | undefined>(undefined);
   const [deletingTag, setDeletingTag] = useState<TagWithUsage | null>(null);
 
   async function reload() {
@@ -28,39 +31,23 @@ export function TagsManager() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [profile]);
 
-  async function handleCreate(e: FormEvent) {
-    e.preventDefault();
-    if (!profile || !newTagName.trim()) return;
-    try {
-      await api.tags.create(profile.id, newTagName.trim());
-      setNewTagName("");
-      await reload();
-    } catch (err) {
-      logger.error("falha ao criar tag", err);
-      toast.show("Não foi possível criar a tag (nome já existe?).", "error");
+  const trimmedQuery = query.trim();
+  const visible = useMemo(() => {
+    const q = trimmedQuery.toLocaleLowerCase("pt-BR");
+    return tags
+      .filter((t) => t.name.toLocaleLowerCase("pt-BR").includes(q))
+      .sort((a, b) => a.name.localeCompare(b.name, "pt-BR"));
+  }, [tags, trimmedQuery]);
+
+  async function handleSave(data: TagFormData) {
+    if (!profile) return;
+    if (modalTag) {
+      await api.tags.update(modalTag.id, data);
+    } else {
+      await api.tags.create(profile.id, data.name, { icon: data.icon, color: data.color });
     }
-  }
-
-  function startEditing(tag: TagWithUsage) {
-    setEditingId(tag.id);
-    setEditingName(tag.name);
-  }
-
-  async function handleRename(e: FormEvent) {
-    e.preventDefault();
-    if (editingId == null || !editingName.trim()) return;
-    try {
-      await api.tags.rename(editingId, editingName.trim());
-      setEditingId(null);
-      await reload();
-    } catch (err) {
-      logger.error("falha ao renomear tag", err);
-      toast.show("Não foi possível renomear a tag (nome já existe?).", "error");
-    }
-  }
-
-  function handleDelete(tag: TagWithUsage) {
-    setDeletingTag(tag);
+    toast.show(modalTag ? `Tag "${data.name}" atualizada.` : `Tag "${data.name}" criada.`, "success");
+    await reload();
   }
 
   async function confirmDelete() {
@@ -78,82 +65,84 @@ export function TagsManager() {
   }
 
   return (
-    <div className="flex max-w-2xl flex-col gap-6">
-      <h1 className="text-2xl font-bold text-theme-1">Tags</h1>
-
-      <section className="rounded-2xl border border-theme-border bg-theme-surface p-6">
-        <h2 className="mb-4 text-lg font-semibold text-theme-1">Suas tags</h2>
-        <div className="flex flex-col divide-y divide-theme-border">
-          {tags.length === 0 && <div className="py-3 text-center text-sm text-theme-4">Nenhuma tag cadastrada.</div>}
-          {tags.map((tag) => (
-            <div key={tag.id} className="group flex items-center gap-3 py-3">
-              {editingId === tag.id ? (
-                <form onSubmit={handleRename} className="flex flex-1 items-center gap-2">
-                  <input
-                    value={editingName}
-                    onChange={(e) => setEditingName(e.target.value)}
-                    autoFocus
-                    className="flex-1 rounded-lg border border-theme-border bg-theme-bg px-3 py-1.5 text-sm text-theme-1 outline-none focus:border-violet-400"
-                  />
-                  <button type="submit" className="rounded-lg bg-gradient-to-br from-violet-700 to-violet-400 px-3 py-1.5 text-xs font-semibold text-theme-bg transition hover:brightness-110">
-                    Salvar
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setEditingId(null)}
-                    className="rounded-lg border border-theme-border px-3 py-1.5 text-xs text-theme-3"
-                  >
-                    Cancelar
-                  </button>
-                </form>
-              ) : (
-                <>
-                  <span className="flex-1 text-sm font-medium text-theme-1">{tag.name}</span>
-                  <span className="font-mono text-xs text-theme-4">
-                    {tag.usageCount} movimentaç{tag.usageCount === 1 ? "ão" : "ões"}
-                  </span>
-                  <button
-                    onClick={() => startEditing(tag)}
-                    className="text-theme-4 opacity-0 transition-opacity hover:text-violet-300 group-hover:opacity-100"
-                    title="Renomear"
-                  >
-                    ✎
-                  </button>
-                  <button
-                    onClick={() => handleDelete(tag)}
-                    className="text-theme-4 opacity-0 transition-opacity hover:text-rose-400 group-hover:opacity-100"
-                    title="Excluir"
-                  >
-                    ✕
-                  </button>
-                </>
-              )}
-            </div>
-          ))}
+    <div className="flex max-w-[1100px] flex-col gap-6">
+      <header className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-theme-1">Tags</h1>
+          <p className="mt-1 text-sm text-theme-3">Organize suas movimentações por categoria.</p>
         </div>
-        <form onSubmit={handleCreate} className="mt-4 flex gap-2">
-          <input
-            value={newTagName}
-            onChange={(e) => setNewTagName(e.target.value)}
-            placeholder="Nome da nova tag"
-            className="flex-1 rounded-xl border border-theme-border bg-theme-bg px-3.5 py-2.5 text-sm text-theme-1 outline-none focus:border-violet-400"
-          />
-          <button type="submit" className="rounded-xl border border-theme-border bg-theme-bg px-4 py-2.5 text-sm font-semibold text-theme-1 hover:border-violet-400">
-            Criar tag
-          </button>
-        </form>
-      </section>
+        <button
+          onClick={() => setModalTag(null)}
+          className="rounded-xl bg-gradient-to-br from-violet-700 to-violet-400 px-5 py-2.5 text-sm font-semibold text-theme-bg transition hover:brightness-110"
+        >
+          + Nova Tag
+        </button>
+      </header>
+
+      <label className="flex h-12 items-center gap-3 rounded-xl border border-theme-border bg-theme-surface px-4 focus-within:border-violet-400">
+        <span aria-hidden="true">🔍</span>
+        <input
+          type="search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Buscar tags..."
+          aria-label="Buscar tags"
+          className="h-full flex-1 bg-transparent text-sm text-theme-1 outline-none"
+        />
+      </label>
+
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(290px,1fr))] gap-3.5">
+        {visible.map((tag) => (
+          <div key={tag.id} className="flex items-center gap-3.5 rounded-2xl border border-theme-border bg-theme-surface p-4">
+            <TagIcon icon={tag.icon} color={tag.color} />
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-sm font-semibold text-theme-1" title={tag.name}>
+                {tag.name}
+              </div>
+              <div className="text-xs text-theme-4">{plural(tag.usageCount)}</div>
+            </div>
+            <button
+              onClick={() => setModalTag(tag)}
+              aria-label={`Editar ${tag.name}`}
+              title="Editar"
+              className="grid h-[34px] w-[34px] shrink-0 place-items-center rounded-lg border border-theme-border bg-theme-raised text-theme-3 hover:border-violet-400 hover:text-theme-1"
+            >
+              ✎
+            </button>
+            <button
+              onClick={() => setDeletingTag(tag)}
+              aria-label={`Excluir ${tag.name}`}
+              title="Excluir"
+              className="grid h-[34px] w-[34px] shrink-0 place-items-center rounded-lg border border-theme-border bg-theme-raised text-theme-3 hover:border-rose-400/60 hover:text-rose-400"
+            >
+              🗑
+            </button>
+          </div>
+        ))}
+
+        {trimmedQuery && visible.length === 0 && (
+          <div className="col-span-full py-10 text-center text-sm text-theme-4">Nenhuma tag encontrada para "{trimmedQuery}".</div>
+        )}
+
+        <button
+          onClick={() => setModalTag(null)}
+          className="flex min-h-[80px] flex-col items-center justify-center rounded-2xl border border-dashed border-theme-border p-4 text-center text-theme-4 hover:border-violet-400 hover:text-theme-1"
+        >
+          <strong className="text-sm text-violet-300">+ Nova Tag</strong>
+          <small className="text-xs">Crie uma nova tag para organizar suas movimentações.</small>
+        </button>
+      </div>
+
+      <TagModal open={modalTag !== undefined} editing={modalTag ?? null} existing={tags} onClose={() => setModalTag(undefined)} onSubmit={handleSave} />
 
       <ConfirmModal
         open={!!deletingTag}
         title="Excluir tag"
         message={
           deletingTag && deletingTag.usageCount > 0
-            ? `A tag "${deletingTag.name}" está aplicada em ${deletingTag.usageCount} movimentaç${
-                deletingTag.usageCount === 1 ? "ão" : "ões"
-              }. Se excluir, ela${deletingTag.usageCount === 1 ? "" : "s"} ficará${
-                deletingTag.usageCount === 1 ? "" : "ão"
-              } sem essa tag. Continuar?`
+            ? `A tag "${deletingTag.name}" está aplicada em ${plural(deletingTag.usageCount)}. Se excluir, ela${
+                deletingTag.usageCount === 1 ? "" : "s"
+              } ficará${deletingTag.usageCount === 1 ? "" : "ão"} sem essa tag. Continuar?`
             : `Excluir a tag "${deletingTag?.name}"?`
         }
         confirmLabel="Excluir"

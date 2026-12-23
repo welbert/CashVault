@@ -11,20 +11,17 @@ const TAG_CHART_LIMIT: usize = 5;
 /// Janela (em meses fechados) da média mensal — card "Média mensal" e previsão de meta/compra.
 const AVERAGE_WINDOW_MONTHS: i64 = 12;
 
-fn top_with_others(mut items: Vec<(String, f64)>) -> Vec<TagAmount> {
-    items.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+fn top_with_others(mut items: Vec<TagAmount>) -> Vec<TagAmount> {
+    items.sort_by(|a, b| b.total.partial_cmp(&a.total).unwrap_or(std::cmp::Ordering::Equal));
     if items.len() <= TAG_CHART_LIMIT {
-        return items.into_iter().map(|(label, total)| TagAmount { label, total }).collect();
+        return items;
     }
-    let mut result: Vec<TagAmount> = items[..TAG_CHART_LIMIT]
-        .iter()
-        .map(|(label, total)| TagAmount { label: label.clone(), total: *total })
-        .collect();
-    let others_total: f64 = items[TAG_CHART_LIMIT..].iter().map(|(_, total)| total).sum();
+    let rest = items.split_off(TAG_CHART_LIMIT);
+    let others_total: f64 = rest.iter().map(|t| t.total).sum();
     if others_total > 0.0 {
-        result.push(TagAmount { label: "Outros".to_string(), total: others_total });
+        items.push(TagAmount { label: "Outros".to_string(), icon: None, color: None, total: others_total });
     }
-    result
+    items
 }
 
 fn pct_change(current: f64, previous: f64) -> Option<f64> {
@@ -87,11 +84,7 @@ pub fn get_dashboard(user_id: i64, year: i64, month: i64, state: State<AppState>
     let in_by_tag = top_with_others(db::tag_breakdown(&conn, user_id, "in", &month_start, &end_of_month)?);
     let out_by_tag = top_with_others(db::tag_breakdown(&conn, user_id, "out", &month_start, &end_of_month)?);
 
-    // Média sempre relativa ao mês corrente *real* (não ao selecionado no Dashboard).
-    let today = chrono::Local::now().date_naive();
-    let (months_count, avg_out, avg_lucro) =
-        db::monthly_average(&conn, user_id, today.year() as i64, today.month() as i64, AVERAGE_WINDOW_MONTHS)?;
-    let current_saldo = db::current_saldo(&conn, user_id)?;
+    let monthly_average = current_monthly_average(&conn, user_id)?;
 
     Ok(DashboardData {
         month_totals,
@@ -104,6 +97,23 @@ pub fn get_dashboard(user_id: i64, year: i64, month: i64, state: State<AppState>
         months_with_data,
         in_by_tag,
         out_by_tag,
-        monthly_average: MonthlyAverage { months_count, avg_out, avg_lucro, current_saldo },
+        monthly_average,
     })
+}
+
+/// Média mensal sempre relativa ao mês corrente *real* (não ao selecionado no Dashboard).
+fn current_monthly_average(conn: &rusqlite::Connection, user_id: i64) -> Result<MonthlyAverage, String> {
+    let today = chrono::Local::now().date_naive();
+    let (months_count, avg_out, avg_lucro) =
+        db::monthly_average(conn, user_id, today.year() as i64, today.month() as i64, AVERAGE_WINDOW_MONTHS)?;
+    let current_saldo = db::current_saldo(conn, user_id)?;
+    Ok(MonthlyAverage { months_count, avg_out, avg_lucro, current_saldo })
+}
+
+/// Só a média mensal (o mesmo `DashboardData.monthly_average`), sem montar o Dashboard
+/// inteiro — usada pela previsão de prazo em Metas & Compras.
+#[tauri::command]
+pub fn get_monthly_average(user_id: i64, state: State<AppState>) -> Result<MonthlyAverage, String> {
+    let conn = state.db.lock().unwrap();
+    current_monthly_average(&conn, user_id)
 }

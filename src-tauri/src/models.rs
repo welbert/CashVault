@@ -14,6 +14,9 @@ pub struct UserSummary {
 pub struct TagRef {
     pub id: i64,
     pub name: String,
+    pub icon: Option<String>,
+    /// Chave da paleta (db::TAG_COLORS), não um hex.
+    pub color: String,
 }
 
 #[derive(Serialize)]
@@ -21,6 +24,9 @@ pub struct TagRef {
 pub struct TagWithUsage {
     pub id: i64,
     pub name: String,
+    pub icon: Option<String>,
+    /// Chave da paleta (db::TAG_COLORS), não um hex.
+    pub color: String,
     pub usage_count: i64,
 }
 
@@ -44,6 +50,14 @@ pub struct Transaction {
     pub invoice_installment_index: Option<i64>,
     pub invoice_installment_count: Option<i64>,
     pub is_fixed: bool,
+    /// Conta fixa paga por este lançamento (`pay_bill`) — None para lançamentos comuns.
+    pub bill_id: Option<i64>,
+    /// Entrada marcada com a tag da regra de rendimento ativa (`yield_settings`): conta
+    /// como o "lançado" do mês, então o tipo não pode ser trocado.
+    pub is_yield_launch: bool,
+    /// Tem a tag da regra de rendimento ativa, em qualquer tipo (inclui `is_yield_launch`):
+    /// o tipo não pode ser trocado — uma saída com a tag viraria um segundo "lançado".
+    pub has_yield_tag: bool,
     pub tags: Vec<TagRef>,
 }
 
@@ -157,11 +171,31 @@ pub struct Target {
     pub user_id: i64,
     pub kind: String,
     pub name: String,
+    /// Emoji escolhido; `None` = ícone padrão do tipo (🎯 meta / 🛒 compra, no frontend).
+    pub icon: Option<String>,
     pub target_value: f64,
+    /// Saldo total atual do perfil (`db::current_saldo`) — a base que a fila divide.
     pub current_saldo: f64,
+    /// Posição na fila única de metas + compras do perfil (menor = antes). Não é
+    /// contígua (exclusões deixam buracos); só a ordem importa.
+    pub priority: i64,
+    /// Parte do saldo reservada para este item pela fila (0..=target_value).
+    pub allocated: f64,
+    /// `allocated / target_value` em % (0..100). Compra concluída = 100.
     pub pct: f64,
+    /// Quanto falta para o item ficar 100% coberto: `target_value − allocated` (≥ 0).
+    pub missing: f64,
+    /// Sobra do saldo depois de cobrir a fila inteira — só no último item ativo
+    /// (0 nos demais e quando algo da fila ainda falta).
+    pub surplus: f64,
+    /// `surplus` se nada falta, senão `−missing` (compatibilidade: + sobra / − falta).
     pub remaining: f64,
+    /// Soma dos valores dos itens ativos até este (inclusive) menos o saldo: quanto
+    /// ainda precisa entrar de lucro para chegar neste item. ≤ 0 = coberto. Base da previsão.
+    pub cumulative_needed: f64,
     pub is_primary: bool,
+    /// Compra marcada como concluída (`datetime('now')`, UTC); fica fora da fila.
+    pub completed_at: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -199,6 +233,9 @@ pub struct SaldoPoint {
 #[serde(rename_all = "camelCase")]
 pub struct TagAmount {
     pub label: String,
+    /// Ícone/cor da tag — `None` nos buckets "Sem tag" e "Outros" (cor neutra no gráfico).
+    pub icon: Option<String>,
+    pub color: Option<String>,
     pub total: f64,
 }
 

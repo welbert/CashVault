@@ -13,6 +13,24 @@ export function fmt(n: number): string {
   return "R$ " + n.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
+/**
+ * Data de calendário LOCAL em ISO ("2026-12-22"). Nunca usar `toISOString()` pra isso:
+ * ele é UTC, e no Brasil (UTC−3) vira o dia seguinte depois das 21h.
+ */
+export function localIsoDate(d: Date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/**
+ * Carimbo do SQLite (`created_at`/`updated_at`/`completed_at` = `datetime('now')`, UTC sem fuso,
+ * ex.: "2026-12-16 14:03:00") mostrado no horário local. Todo carimbo exibido na tela passa por aqui.
+ */
+export function fmtSqliteUtc(value: string): string {
+  const d = new Date(value.replace(" ", "T") + "Z");
+  return Number.isNaN(d.getTime()) ? value : d.toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
+}
+
 export function fmtDate(iso: string): string {
   const [, m, d] = iso.split("-");
   return `${d}/${m}`;

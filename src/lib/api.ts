@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { logger } from "../logger";
+import { TagColor } from "./tagColors";
 
 async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   try {
@@ -22,11 +23,13 @@ export type TransactionKind = "in" | "out";
 export type TagRef = {
   id: number;
   name: string;
+  /** Emoji da tag (null = ícone padrão, DEFAULT_TAG_ICON). */
+  icon: string | null;
+  /** Chave da paleta (TagColor em lib/tagColors.ts), nunca um hex. */
+  color: string;
 };
 
-export type TagWithUsage = {
-  id: number;
-  name: string;
+export type TagWithUsage = TagRef & {
   usageCount: number;
 };
 
@@ -47,6 +50,12 @@ export type Transaction = {
   invoiceInstallmentIndex: number | null;
   invoiceInstallmentCount: number | null;
   isFixed: boolean;
+  /** Conta fixa paga por este lançamento (`pay_bill`) — tipo não pode ser trocado. */
+  billId: number | null;
+  /** Entrada de rendimento do caixa (tag da regra ativa) — tipo não pode ser trocado. */
+  isYieldLaunch: boolean;
+  /** Tem a tag da regra de rendimento ativa, em qualquer tipo (inclui `isYieldLaunch`) — tipo não pode ser trocado. */
+  hasYieldTag: boolean;
   tags: TagRef[];
 };
 
@@ -124,16 +133,38 @@ export type BillStatus = {
 
 export type TargetKind = "goal" | "purchase";
 
+/**
+ * Meta/compra com a alocação por prioridade já calculada no backend (`commands/targets.rs`):
+ * metas e compras dividem o saldo numa fila única; cada item ativo recebe o que sobrou
+ * dos da frente, até o seu valor.
+ */
 export type Target = {
   id: number;
   userId: number;
   kind: TargetKind;
   name: string;
+  /** null = ícone padrão do tipo (`defaultTargetIcon`). */
+  icon: string | null;
   targetValue: number;
+  /** Saldo total atual do perfil (a base que a fila divide). */
   currentSaldo: number;
+  /** Posição na fila (menor = antes); não é contígua. */
+  priority: number;
+  /** Parte do saldo reservada para este item (0..targetValue). */
+  allocated: number;
+  /** allocated / targetValue em % (0..100); compra concluída = 100. */
   pct: number;
+  /** targetValue − allocated (≥ 0). */
+  missing: number;
+  /** Sobra do saldo depois da fila inteira — só no último item ativo, 0 nos demais. */
+  surplus: number;
+  /** surplus se nada falta, senão −missing. */
   remaining: number;
+  /** Soma dos itens ativos até este (inclusive) − saldo; ≤ 0 = coberto. Base da previsão. */
+  cumulativeNeeded: number;
   isPrimary: boolean;
+  /** Compra concluída (fora da fila); null = ativa. Metas nunca são concluídas. */
+  completedAt: string | null;
 };
 
 export type MonthSummary = {
@@ -162,6 +193,9 @@ export type SaldoPoint = {
 
 export type TagAmount = {
   label: string;
+  /** null nos buckets "Sem tag" e "Outros". */
+  icon: string | null;
+  color: string | null;
   total: number;
 };
 
@@ -283,8 +317,11 @@ export const api = {
       installmentCount: number;
       tagIds?: number[];
     }) => call<number[]>("create_installment_purchase", params),
-    update: (params: { id: number; name: string; date: string; amount: number; tagIds?: number[] }) =>
+    /** `kind` troca entrada ↔ saída (rejeitado pra parcelado/fatura/conta/rendimento — ver `typeLockReason`); omitido mantém o tipo. */
+    update: (params: { id: number; kind?: TransactionKind; name: string; date: string; amount: number; tagIds?: number[] }) =>
       call<void>("update_transaction", params),
+    /** Troca só as tags de um lançamento (item de fatura é rejeitado). */
+    setTags: (id: number, tagIds: number[]) => call<void>("set_transaction_tags", { id, tagIds }),
     delete: (id: number) => call<void>("delete_transaction", { id }),
     deleteInstallmentGroup: (groupId: number) => call<number>("delete_installment_group", { groupId }),
     renameInstallmentGroup: (groupId: number, name: string) =>
@@ -309,16 +346,22 @@ export const api = {
   },
   targets: {
     list: (userId: number, kind?: TargetKind) => call<Target[]>("list_targets", { userId, kind }),
-    create: (params: { userId: number; kind: TargetKind; name: string; targetValue: number }) =>
+    create: (params: { userId: number; kind: TargetKind; name: string; targetValue: number; icon: string | null }) =>
       call<number>("create_target", params),
-    update: (params: { id: number; name: string; targetValue: number }) => call<void>("update_target", params),
+    update: (params: { id: number; name: string; targetValue: number; icon: string | null }) => call<void>("update_target", params),
     delete: (id: number) => call<void>("delete_target", { id }),
     setPrimary: (id: number) => call<void>("set_primary_target", { id }),
+    /** Concluir só marca (não cria lançamento) e tira da fila/da principal; reabrir volta pro fim da fila. */
+    setCompleted: (id: number, completed: boolean) => call<void>("set_target_completed", { id, completed }),
+    /** `orderedIds` = todos os itens ativos (metas + compras não concluídas) do perfil, na nova ordem. */
+    reorder: (userId: number, orderedIds: number[]) => call<void>("reorder_targets", { userId, orderedIds }),
   },
   tags: {
     list: (userId: number) => call<TagWithUsage[]>("list_tags", { userId }),
-    create: (userId: number, name: string) => call<number>("create_tag", { userId, name }),
-    rename: (id: number, name: string) => call<void>("rename_tag", { id, name }),
+    /** Sem `appearance` (criação rápida na busca de tags) a tag nasce sem ícone e com a cor padrão. */
+    create: (userId: number, name: string, appearance?: { icon: string | null; color: TagColor }) =>
+      call<number>("create_tag", { userId, name, icon: appearance?.icon ?? null, color: appearance?.color ?? null }),
+    update: (id: number, data: { name: string; icon: string | null; color: TagColor }) => call<void>("update_tag", { id, ...data }),
     delete: (id: number) => call<void>("delete_tag", { id }),
   },
   bills: {
@@ -334,6 +377,8 @@ export const api = {
   reports: {
     getDashboard: (userId: number, year: number, month: number) =>
       call<DashboardData>("get_dashboard", { userId, year, month }),
+    /** Só a média mensal (mesma de `DashboardData.monthlyAverage`). */
+    getMonthlyAverage: (userId: number) => call<MonthlyAverage>("get_monthly_average", { userId }),
   },
   yields: {
     getSettings: (userId: number) => call<YieldSettings>("get_yield_settings", { userId }),

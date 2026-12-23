@@ -156,6 +156,9 @@ fn load_invoice_transactions(conn: &Connection, invoice_id: i64) -> Result<Vec<T
                 invoice_installment_index: row.get(6)?,
                 invoice_installment_count: row.get(7)?,
                 is_fixed: row.get(8)?,
+                bill_id: None,
+                is_yield_launch: false,
+                has_yield_tag: false,
                 tags: Vec::new(),
             })
         })
@@ -405,7 +408,7 @@ mod tests {
         SuggestedInvoiceItem {
             name: name.to_string(),
             amount: 42.5,
-            tags: vec![TagRef { id: 7, name: "Lazer".to_string() }],
+            tags: vec![TagRef { id: 7, name: "Lazer".to_string(), icon: None, color: "violet".to_string() }],
             installment_index: parcela.map(|p| p.0),
             installment_count: parcela.map(|p| p.1),
             is_fixed,
@@ -438,7 +441,7 @@ mod tests {
         );
         // copia valor e tags
         assert_eq!(next[0].amount, 42.5);
-        assert_eq!(next[0].tags, vec![TagRef { id: 7, name: "Lazer".to_string() }]);
+        assert_eq!(next[0].tags, vec![TagRef { id: 7, name: "Lazer".to_string(), icon: None, color: "violet".to_string() }]);
     }
 
     #[test]

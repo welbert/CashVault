@@ -1,3 +1,4 @@
+use crate::models::TagAmount;
 use rusqlite::{params, Connection};
 use std::path::PathBuf;
 
@@ -73,6 +74,9 @@ fn init_db(conn: &Connection) -> rusqlite::Result<()> {
             name          TEXT    NOT NULL,
             target_value  REAL    NOT NULL,
             is_primary    INTEGER NOT NULL DEFAULT 0,
+            priority      INTEGER NOT NULL DEFAULT 0,
+            icon          TEXT    NULL,
+            completed_at  TEXT    NULL,
             created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
             updated_at    TEXT    NOT NULL DEFAULT (datetime('now'))
         );
@@ -119,6 +123,10 @@ fn init_db(conn: &Connection) -> rusqlite::Result<()> {
             id         INTEGER PRIMARY KEY AUTOINCREMENT,
             user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             name       TEXT    NOT NULL,
+            -- Emoji opcional mostrado no círculo da tag (NULL = ícone padrão 🏷️ no frontend).
+            icon       TEXT    NULL,
+            -- Chave da paleta (TAG_COLORS), nunca um hex — o frontend traduz pra classe/hex.
+            color      TEXT    NOT NULL DEFAULT 'violet',
             created_at TEXT    NOT NULL DEFAULT (datetime('now'))
         );
         CREATE UNIQUE INDEX IF NOT EXISTS idx_tags_user_name ON tags(user_id, name);
@@ -175,21 +183,32 @@ fn init_db(conn: &Connection) -> rusqlite::Result<()> {
     )
 }
 
-pub const DEFAULT_TAGS: &[&str] = &[
-    "Lazer",
-    "Viagem",
-    "Alimentação",
-    "Transporte",
-    "Saúde",
-    "Moradia",
-    "Assinaturas",
-    "Educação",
+/// Chaves de cor aceitas em `tags.color`. O frontend (src/lib/tagColors.ts) mapeia
+/// cada chave pra classes Tailwind e pro hex dos gráficos — manter as duas listas iguais.
+pub const TAG_COLORS: &[&str] = &["violet", "rose", "amber", "emerald", "sky", "pink", "teal", "orange"];
+pub const DEFAULT_TAG_COLOR: &str = "violet";
+
+/// (nome, ícone, cor) das tags com que um perfil novo nasce. Perfis antigos não
+/// ganham estas tags: as que já existiam ficam sem ícone, com as cores distribuídas
+/// uma vez por `migrate_tag_colors_spread`.
+pub const DEFAULT_TAGS: &[(&str, &str, &str)] = &[
+    ("Lazer", "🎮", "pink"),
+    ("Viagem", "✈️", "sky"),
+    ("Alimentação", "🍴", "orange"),
+    ("Transporte", "🚌", "amber"),
+    ("Saúde", "💊", "rose"),
+    ("Moradia", "🏠", "teal"),
+    ("Assinaturas", "🔁", "violet"),
+    ("Educação", "🎓", "emerald"),
 ];
 
 pub fn seed_default_tags(conn: &Connection, user_id: i64) -> Result<(), String> {
-    for name in DEFAULT_TAGS {
-        conn.execute("INSERT OR IGNORE INTO tags (user_id, name) VALUES (?1, ?2)", params![user_id, name])
-            .map_err(|e| e.to_string())?;
+    for (name, icon, color) in DEFAULT_TAGS {
+        conn.execute(
+            "INSERT OR IGNORE INTO tags (user_id, name, icon, color) VALUES (?1, ?2, ?3, ?4)",
+            params![user_id, name, icon, color],
+        )
+        .map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -300,6 +319,71 @@ fn migrate_db(conn: &Connection) {
     migrate_dashboard_layout_size_scheme(conn);
     migrate_invoices(conn);
     migrate_yield(conn);
+    migrate_tag_appearance(conn);
+    migrate_tag_colors_spread(conn);
+    migrate_target_priority(conn);
+}
+
+/// Fila de prioridade, ícone e "compra concluída" das metas/compras. ALTERs
+/// idempotentes; a numeração inicial da fila só roda quando o ALTER de `priority`
+/// acabou de criar a coluna (banco de antes da fila): cada perfil recebe 1..N na
+/// ordem de cadastro (`id`), metas e compras na mesma fila. Nas execuções seguintes
+/// o ALTER falha ("coluna já existe") e a fila do usuário não é tocada.
+fn migrate_target_priority(conn: &Connection) {
+    let _ = conn.execute("ALTER TABLE targets ADD COLUMN icon TEXT NULL", []);
+    let _ = conn.execute("ALTER TABLE targets ADD COLUMN completed_at TEXT NULL", []);
+    if conn.execute("ALTER TABLE targets ADD COLUMN priority INTEGER NOT NULL DEFAULT 0", []).is_ok() {
+        let _ = conn.execute(
+            "UPDATE targets SET priority = 1 + (SELECT COUNT(*) FROM targets t2 WHERE t2.user_id = targets.user_id AND t2.id < targets.id)",
+            [],
+        );
+    }
+}
+
+/// Ícone e cor das tags (página Tags). ALTERs idempotentes (erro "coluna já existe"
+/// ignorado); tags que já existiam ficam sem ícone e com a cor padrão do DEFAULT
+/// (depois espalhada pela paleta em `migrate_tag_colors_spread`).
+fn migrate_tag_appearance(conn: &Connection) {
+    let _ = conn.execute("ALTER TABLE tags ADD COLUMN icon TEXT NULL", []);
+    let _ = conn.execute("ALTER TABLE tags ADD COLUMN color TEXT NOT NULL DEFAULT 'violet'", []);
+}
+
+/// Distribui a paleta pelas tags que vieram de antes de ícone/cor existirem — senão
+/// todas ficam roxas na página Tags e nos gráficos. Roda UMA vez (marca em `config`,
+/// como `migrate_dashboard_layout_size_scheme`): depois disso, uma tag nova criada pela
+/// busca (sem ícone, cor padrão) não é recolorida. Só toca tag sem ícone e com a cor
+/// padrão — as intocadas; qualquer tag que o usuário já personalizou fica como está.
+/// As tags padrão de perfil novo (`DEFAULT_TAGS`) têm ícone, então nunca entram.
+/// Por perfil, as chaves de `TAG_COLORS` vão em rodízio na ordem do nome (sem caixa).
+fn migrate_tag_colors_spread(conn: &Connection) {
+    const FLAG: &str = "tag_colors_spread_v1";
+    let already = conn.query_row("SELECT 1 FROM config WHERE key = ?1", params![FLAG], |_| Ok(())).is_ok();
+    if already {
+        return;
+    }
+    // Tudo numa transação: se falhar, nada muda e a marca não é gravada (tenta de novo
+    // no próximo início), como os demais passos de migração, que ignoram erro.
+    let _ = (|| -> rusqlite::Result<()> {
+        let tx = conn.unchecked_transaction()?;
+        let mut tags: Vec<(i64, i64, String)> = {
+            let mut stmt = tx.prepare("SELECT id, user_id, name FROM tags WHERE icon IS NULL AND color = ?1")?;
+            let rows = stmt.query_map(params![DEFAULT_TAG_COLOR], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        tags.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.2.to_lowercase().cmp(&b.2.to_lowercase())).then_with(|| a.0.cmp(&b.0)));
+        let mut current_user = None;
+        let mut index = 0usize;
+        for (id, user_id, _) in &tags {
+            if current_user != Some(*user_id) {
+                current_user = Some(*user_id);
+                index = 0;
+            }
+            tx.execute("UPDATE tags SET color = ?1 WHERE id = ?2", params![TAG_COLORS[index % TAG_COLORS.len()], id])?;
+            index += 1;
+        }
+        tx.execute("INSERT OR REPLACE INTO config (key, value) VALUES (?1, '1')", params![FLAG])?;
+        tx.commit()
+    })();
 }
 
 /// Rendimento do caixa (`yield_settings`, cache `cdi_rates`, `yield_dismissals`). Tabelas novas, sem
@@ -511,12 +595,12 @@ pub fn monthly_average(
 }
 
 /// Soma o valor das transações de um tipo no período por tag; transações sem
-/// tag nenhuma caem no bucket "Sem tag". Uma transação com N tags conta o
-/// valor cheio em cada uma delas (mesma semântica OR usada no filtro por tag).
-pub fn tag_breakdown(conn: &Connection, user_id: i64, kind: &str, start: &str, end: &str) -> Result<Vec<(String, f64)>, String> {
+/// tag nenhuma caem no bucket "Sem tag" (ícone/cor `None`). Uma transação com N
+/// tags conta o valor cheio em cada uma delas (mesma semântica OR usada no filtro por tag).
+pub fn tag_breakdown(conn: &Connection, user_id: i64, kind: &str, start: &str, end: &str) -> Result<Vec<TagAmount>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT COALESCE(tg.name, 'Sem tag') AS label, SUM(tx.amount) AS total
+            "SELECT COALESCE(tg.name, 'Sem tag') AS label, tg.icon, tg.color, SUM(tx.amount) AS total
              FROM transactions tx
              LEFT JOIN transaction_tags tt ON tt.transaction_id = tx.id
              LEFT JOIN tags tg ON tg.id = tt.tag_id
@@ -525,7 +609,9 @@ pub fn tag_breakdown(conn: &Connection, user_id: i64, kind: &str, start: &str, e
         )
         .map_err(|e| e.to_string())?;
     let rows = stmt
-        .query_map(params![user_id, kind, start, end], |row| Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?)))
+        .query_map(params![user_id, kind, start, end], |row| {
+            Ok(TagAmount { label: row.get(0)?, icon: row.get(1)?, color: row.get(2)?, total: row.get(3)? })
+        })
         .map_err(|e| e.to_string())?;
     rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
 }
@@ -597,6 +683,123 @@ mod tests {
         assert_eq!(cards, 1);
         let fixed: bool = conn.query_row("SELECT is_fixed FROM transactions WHERE id = 1", [], |r| r.get(0)).unwrap();
         assert!(!fixed);
+    }
+
+    #[test]
+    fn migrates_tags_without_appearance_columns() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, password_hash TEXT NULL,
+                password_salt BLOB NULL, base_balance REAL NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+             CREATE TABLE tags (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                name TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+             CREATE UNIQUE INDEX idx_tags_user_name ON tags(user_id, name);
+             INSERT INTO users (name) VALUES ('Antigo');
+             INSERT INTO tags (user_id, name) VALUES (1, 'Lazer');",
+        )
+        .unwrap();
+        init_db(&conn).unwrap();
+        migrate_db(&conn);
+        migrate_db(&conn); // idempotente
+        assert!(has_column(&conn, "tags", "icon"));
+        assert!(has_column(&conn, "tags", "color"));
+        let (icon, color): (Option<String>, String) =
+            conn.query_row("SELECT icon, color FROM tags WHERE id = 1", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(icon, None);
+        // única tag intocada do perfil: recebe a 1ª chave da paleta (migrate_tag_colors_spread)
+        assert_eq!(color, TAG_COLORS[0]);
+    }
+
+    #[test]
+    fn migrates_targets_priority_icon_and_completion() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, password_hash TEXT NULL,
+                password_salt BLOB NULL, base_balance REAL NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+             CREATE TABLE targets (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                kind TEXT NOT NULL CHECK(kind IN ('goal','purchase')), name TEXT NOT NULL, target_value REAL NOT NULL,
+                is_primary INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')));
+             INSERT INTO users (name) VALUES ('A'), ('B');
+             INSERT INTO targets (user_id, kind, name, target_value) VALUES
+                (1, 'purchase', 'P1', 10), (2, 'goal', 'G2', 10), (1, 'goal', 'G1', 10), (1, 'purchase', 'P2', 10);",
+        )
+        .unwrap();
+        init_db(&conn).unwrap();
+        migrate_db(&conn);
+        for col in ["priority", "icon", "completed_at"] {
+            assert!(has_column(&conn, "targets", col), "{col}");
+        }
+        let order = |conn: &Connection| -> Vec<(i64, i64)> {
+            let mut stmt = conn.prepare("SELECT id, priority FROM targets ORDER BY id").unwrap();
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect()
+        };
+        // fila por perfil na ordem de cadastro (id), metas e compras juntas
+        assert_eq!(order(&conn), vec![(1, 1), (2, 1), (3, 2), (4, 3)]);
+        // a numeração inicial roda uma vez só: uma reordenação do usuário sobrevive ao próximo início
+        conn.execute("UPDATE targets SET priority = 9 WHERE id = 1", []).unwrap();
+        migrate_db(&conn);
+        assert_eq!(order(&conn)[0], (1, 9));
+        let (icon, done): (Option<String>, Option<String>) =
+            conn.query_row("SELECT icon, completed_at FROM targets WHERE id = 1", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!((icon, done), (None, None));
+    }
+
+    #[test]
+    fn spreads_palette_over_untouched_tags_once() {
+        let conn = open_connection(PathBuf::from(":memory:")).unwrap();
+        // a marca já foi gravada na abertura acima (banco vazio); simula um banco anterior
+        conn.execute("DELETE FROM config WHERE key = 'tag_colors_spread_v1'", []).unwrap();
+        conn.execute_batch(
+            "INSERT INTO users (name) VALUES ('A'), ('B');
+             INSERT INTO tags (user_id, name) VALUES (1, 'mercado'), (1, 'Aluguel'), (1, 'Carro'), (2, 'Zeta');
+             INSERT INTO tags (user_id, name, icon) VALUES (1, 'Com ícone', '🎮');
+             INSERT INTO tags (user_id, name, color) VALUES (1, 'Já rosa', 'rose');",
+        )
+        .unwrap();
+        seed_default_tags(&conn, 2).unwrap();
+        let colors = |conn: &Connection| -> Vec<(String, String)> {
+            let mut stmt = conn.prepare("SELECT name, color FROM tags ORDER BY id").unwrap();
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect()
+        };
+        let before = colors(&conn);
+        migrate_db(&conn);
+        let after = colors(&conn);
+        let color_of = |name: &str| after.iter().find(|(n, _)| n == name).unwrap().1.clone();
+        // perfil 1, ordem do nome sem caixa: Aluguel, Carro, mercado
+        assert_eq!(color_of("Aluguel"), TAG_COLORS[0]);
+        assert_eq!(color_of("Carro"), TAG_COLORS[1]);
+        assert_eq!(color_of("mercado"), TAG_COLORS[2]);
+        // rodízio recomeça por perfil
+        assert_eq!(color_of("Zeta"), TAG_COLORS[0]);
+        // personalizadas (com ícone ou outra cor) e as padrão de perfil novo ficam como estavam
+        for name in ["Com ícone", "Já rosa"].iter().copied().chain(DEFAULT_TAGS.iter().map(|t| t.0)) {
+            let old = &before.iter().find(|(n, _)| n == name).unwrap().1;
+            assert_eq!(&color_of(name), old, "{name}");
+        }
+        // roda uma vez só: uma tag nova sem ícone (criação rápida) não é recolorida depois
+        conn.execute("INSERT INTO tags (user_id, name) VALUES (1, 'Nova')", []).unwrap();
+        conn.execute("UPDATE tags SET color = 'violet' WHERE name = 'Carro'", []).unwrap();
+        migrate_db(&conn);
+        let again = colors(&conn);
+        let color_again = |name: &str| again.iter().find(|(n, _)| n == name).unwrap().1.clone();
+        assert_eq!(color_again("Nova"), DEFAULT_TAG_COLOR);
+        assert_eq!(color_again("Carro"), DEFAULT_TAG_COLOR);
+        assert_eq!(color_again("mercado"), TAG_COLORS[2]);
+    }
+
+    #[test]
+    fn default_tags_use_valid_colors() {
+        let conn = open_connection(PathBuf::from(":memory:")).unwrap();
+        conn.execute("INSERT INTO users (name) VALUES ('A')", []).unwrap();
+        seed_default_tags(&conn, 1).unwrap();
+        let mut stmt = conn.prepare("SELECT color, icon FROM tags WHERE user_id = 1").unwrap();
+        let rows: Vec<(String, Option<String>)> = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+        assert_eq!(rows.len(), DEFAULT_TAGS.len());
+        for (color, icon) in rows {
+            assert!(TAG_COLORS.contains(&color.as_str()), "{color}");
+            assert!(icon.is_some());
+        }
     }
 
     #[test]

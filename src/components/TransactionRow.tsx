@@ -53,6 +53,7 @@ export function TransactionRow({ transaction: t, onEdit, onDelete, onViewGroup, 
           <div className="mt-0.5 flex flex-wrap gap-1">
             {t.tags.map((tag) => (
               <span key={tag.id} className="rounded-full bg-theme-hover px-2 py-0.5 text-[10px] text-theme-3">
+                {tag.icon && <span aria-hidden="true">{tag.icon} </span>}
                 {tag.name}
               </span>
             ))}

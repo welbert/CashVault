@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useToast } from "../context/ToastContext";
 import { api, Card, TagWithUsage } from "../lib/api";
-import { fmtDate } from "../lib/format";
+import { fmtDate, fmtSqliteUtc } from "../lib/format";
 import {
   checkInvoice,
   draftPayload,
@@ -29,12 +29,6 @@ type Origin =
   | { kind: "empty" }
   | { kind: "draft"; updatedAt: string }
   | { kind: "suggestion"; sourceName: string; sourceDate: string; count: number };
-
-/** `datetime('now')` do SQLite é UTC sem fuso ("2026-12-16 14:03:00"). */
-function fmtSqliteUtc(value: string): string {
-  const d = new Date(value.replace(" ", "T") + "Z");
-  return Number.isNaN(d.getTime()) ? value : d.toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
-}
 
 /**
  * Modo "Fatura" do modal Nova saída: carrega o cartão padrão do perfil, abre o
